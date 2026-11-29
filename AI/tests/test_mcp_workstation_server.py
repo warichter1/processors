@@ -202,3 +202,30 @@ def test_mcp_tool_wrappers_delegate_to_bridge() -> None:
 
         assert get_gpu_vram_status() == "gpu_ok"
         assert summarize_on_cpu_llm("logs") == "cpu_ok"
+
+
+def test_read_lines_slice_bounds_and_security(tmp_path) -> None:
+    """Verify read_lines_slice returns numbered lines, clamps bounds, and blocks escapes."""
+    import AI.mcp_workstation_server as srv
+
+    sample = tmp_path / "sample.py"
+    sample.write_text("\n".join(f"line_{i}" for i in range(1, 301)), encoding="utf-8")
+
+    original_root = srv.bridge.repo_root
+    try:
+        srv.bridge.repo_root = tmp_path
+        sliced = srv.read_file_lines("sample.py", start_line=10, end_line=12)
+        assert "(lines 10-12 of 300)" in sliced
+        assert "10: line_10" in sliced
+        assert "12: line_12" in sliced
+
+        clamped = srv.read_file_lines("sample.py", start_line=1, end_line=290)
+        assert "(lines 1-250 of 300)" in clamped
+
+        invalid = srv.read_file_lines("sample.py", start_line=5, end_line=2)
+        assert "Error:" in invalid
+
+        with pytest.raises(ValueError):
+            srv.read_file_lines("../outside.py", start_line=1, end_line=5)
+    finally:
+        srv.bridge.repo_root = original_root

@@ -20,6 +20,7 @@ import plotly.graph_objects as go
 from werkzeug.exceptions import HTTPException
 
 if __package__:
+    from .config.agent_config import DEFAULT_MODEL_PROFILE, MODEL_PROFILES
     from .conversation_history import ConversationHistory
     from .logging_config import get_queued_logger
     from .multiAgent import MultiAgentWorkflow, WorkflowRunner
@@ -29,6 +30,7 @@ if __package__:
         validate_chat_payload,
     )
 else:
+    from config.agent_config import DEFAULT_MODEL_PROFILE, MODEL_PROFILES
     from conversation_history import ConversationHistory
     from logging_config import get_queued_logger
     from multiAgent import MultiAgentWorkflow, WorkflowRunner
@@ -165,21 +167,17 @@ class AIServer:
                                 self._menu_group(
                                     "View",
                                     [
-                                        html.Label(
-                                            "Chat window width",
-                                            htmlFor="chat-width",
-                                        ),
-                                        dcc.Dropdown(
-                                            id="chat-width",
-                                            options=[
-                                                {"label": f"{width} px", "value": width}
-                                                for width in range(1200, 2401, 200)
-                                            ],
-                                            value=1600,
-                                            clearable=False,
-                                            searchable=False,
-                                        ),
+                                        html.Button(
+                                            f"✓ {width} px"
+                                            if width == 1600
+                                            else f"{width} px",
+                                            id=f"menu-chat-width-{width}",
+                                            n_clicks=0,
+                                            type="button",
+                                        )
+                                        for width in range(1200, 2401, 200)
                                     ],
+                                    group_id="menu-group-view",
                                 ),
                                 self._menu_group(
                                     "Options",
@@ -197,6 +195,21 @@ class AIServer:
                                             type="button",
                                         ),
                                     ],
+                                ),
+                                self._menu_group(
+                                    "Model",
+                                    [
+                                        html.Button(
+                                            f"✓ {cfg['label'].replace(' (Active)', '')}"
+                                            if key == DEFAULT_MODEL_PROFILE
+                                            else cfg["label"].replace(" (Active)", ""),
+                                            id=f"menu-model-{key.replace('.', '_')}",
+                                            n_clicks=0,
+                                            type="button",
+                                        )
+                                        for key, cfg in MODEL_PROFILES.items()
+                                    ],
+                                    group_id="menu-group-model",
                                 ),
                                 self._menu_group(
                                     "Utilities",
@@ -266,6 +279,8 @@ class AIServer:
                             **{"aria-label": "Main menu"},
                         ),
                         dcc.Store(id="workflow-mode", data="chat"),
+                        dcc.Store(id="chat-width-store", data=1600),
+                        dcc.Store(id="active-model-store", data=DEFAULT_MODEL_PROFILE),
                         html.Div(id="chat-width-cookie-status", style={"display": "none"}),
                         html.Div(
                             id="help-modal",
@@ -470,14 +485,11 @@ class AIServer:
         )
 
     @staticmethod
-    def _menu_group(title, items):
-        return html.Details(
-            [
-                html.Summary(title),
-                html.Div(items, className="menu-dropdown"),
-            ],
-            className="menu-group",
-        )
+    def _menu_group(title, items, group_id=None):
+        kw = {"className": "menu-group"}
+        if group_id is not None:
+            kw["id"] = group_id
+        return html.Details([html.Summary(title), html.Div(items, className="menu-dropdown")], **kw)
 
     @staticmethod
     def _loading_indicator(message):
@@ -611,46 +623,88 @@ class AIServer:
         def update_sleep_status(_interval_count):
             return self._sleep_ui_state()
 
+        width_values = list(range(1200, 2401, 200))
+
+        @self.dash_app.callback(
+            Output("chat-width-store", "data"),
+            Output("menu-group-view", "open"),
+            *[Input(f"menu-chat-width-{w}", "n_clicks") for w in width_values],
+            prevent_initial_call=True,
+        )
+        def handle_chat_width_menu(*_clicks):
+            tid = ctx.triggered_id or ""
+            if not tid.startswith("menu-chat-width-"):
+                return no_update, no_update
+            w = int(tid.removeprefix("menu-chat-width-"))
+            return (w, False) if w in width_values else (no_update, no_update)
+
         @self.dash_app.callback(
             Output("app-shell", "style"),
-            Input("chat-width", "value"),
+            *[Output(f"menu-chat-width-{w}", "children") for w in width_values],
+            Input("chat-width-store", "data"),
         )
         def set_chat_width(width):
-            return self._chat_width_style(width)
+            labels = [
+                f"✓ {w} px" if w == width else f"{w} px"
+                for w in width_values
+            ]
+            return self._chat_width_style(width), *labels
 
         self.dash_app.clientside_callback(
-            """
-            function(_intervals, currentWidth) {
-                const match = document.cookie.match(/(?:^|; )chat_window_width=(\\d+)/);
-                if (!match) {
-                    return window.dash_clientside.no_update;
-                }
-                const width = Number(match[1]);
-                return width >= 1200 && width <= 2400 && width % 200 === 0
-                    ? width
-                    : currentWidth;
-            }
-            """,
-            Output("chat-width", "value"),
+            r"""function(_i, cur) {
+                const m = document.cookie.match(/(?:^|; )chat_window_width=(\d+)/);
+                if (!m) return window.dash_clientside.no_update;
+                const w = Number(m[1]);
+                return w >= 1200 && w <= 2400 && w % 200 === 0 ? w : cur;
+            }""",
+            Output("chat-width-store", "data", allow_duplicate=True),
             Input("startup-ready-check", "n_intervals"),
-            State("chat-width", "value"),
+            State("chat-width-store", "data"),
             prevent_initial_call=True,
         )
 
         self.dash_app.clientside_callback(
-            """
-            function(width) {
-                if (width) {
-                    document.cookie = "chat_window_width=" + width +
-                        "; max-age=31536000; path=/; samesite=lax";
-                }
+            """function(w) {
+                if (w) document.cookie = "chat_window_width=" + w + "; max-age=31536000; path=/; samesite=lax";
                 return window.dash_clientside.no_update;
-            }
-            """,
+            }""",
             Output("chat-width-cookie-status", "children"),
-            Input("chat-width", "value"),
+            Input("chat-width-store", "data"),
             prevent_initial_call=True,
         )
+
+        model_keys = list(MODEL_PROFILES.keys())
+        id_to_model_key = {f"menu-model-{k.replace('.', '_')}": k for k in model_keys}
+        model_btn_ids = list(id_to_model_key.keys())
+
+        @self.dash_app.callback(
+            Output("active-model-store", "data"),
+            Output("request-status", "children", allow_duplicate=True),
+            Output("menu-group-model", "open"),
+            *[Output(btn_id, "children") for btn_id in model_btn_ids],
+            *[Input(btn_id, "n_clicks") for btn_id in model_btn_ids],
+            State("active-model-store", "data"),
+            prevent_initial_call=True,
+        )
+        def select_model_profile(*args):
+            cur = args[-1]
+            tid = ctx.triggered_id or ""
+            if tid not in id_to_model_key:
+                return (no_update,) * (3 + len(model_keys))
+            key = id_to_model_key[tid]
+            if key not in MODEL_PROFILES:
+                return no_update, f"Unknown model profile: {key}", False, *([no_update] * len(model_keys))
+            try:
+                self.workflow.set_model_profile(key)
+                clean_labels = {k: MODEL_PROFILES[k]["label"].replace(" (Active)", "") for k in model_keys}
+                labels = [
+                    f"✓ {clean_labels[k]}" if k == key else clean_labels[k]
+                    for k in model_keys
+                ]
+                return key, f"Active model set to {clean_labels[key]}.", False, *labels
+            except Exception as exc:
+                self.logger.warning("Failed to switch model profile", extra={"profile": key, "error": str(exc)})
+                return cur, "Unable to switch model profile while a request is running.", False, *([no_update] * len(model_keys))
 
         @self.dash_app.callback(
             Output("help-modal", "style"),
@@ -1121,12 +1175,18 @@ class AIServer:
                         source_finding_callback=self._record_source_findings,
                     )
                 else:
+                    active_profile = getattr(
+                        getattr(self.workflow, "agent", None),
+                        "model_profile",
+                        DEFAULT_MODEL_PROFILE,
+                    )
                     workflow_result = WorkflowRunner(
                         benchmark=mode == "benchmark",
                         benchmark_repetitions=benchmark_repetitions,
                         benchmark_max_tokens=benchmark_max_tokens,
                         no_cache="no-cache" in options,
                         clear_cache="clear-cache" in options,
+                        model_profile=active_profile,
                         offline="offline" in options,
                         target_dir=self.workflow.agent.TARGET_DIR,
                         debug=self.workflow.agent.debug,
@@ -1517,10 +1577,16 @@ class AIServer:
                     )
                 integrated_memories = self.history.integrate_conversation_memories()
                 ranked_memories = self.history.rank_research_memory()
+                synced_vector_memories = 0
+                ltm = getattr(self.workflow, "long_term_memory", None)
+                if ltm is not None:
+                    validated_rows = self.history.get_research_memory(limit=200)
+                    synced_vector_memories = ltm.sync_validated_memories(validated_rows)
                 self.logger.info(
-                    "Integrated %d conversation memories and recalculated %d ranks",
+                    "Integrated %d conversation memories, recalculated %d ranks, and synced %d ChromaDB memories",
                     integrated_memories,
                     ranked_memories,
+                    synced_vector_memories,
                 )
         except Exception:
             self.logger.exception("Research-memory sleep cycle failed")

@@ -11,6 +11,11 @@ from langchain_ollama import OllamaEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from mcp.server.fastmcp import FastMCP
 
+if __package__:
+    from .model_onboarding import ModelOnboardingValidator
+else:
+    from model_onboarding import ModelOnboardingValidator
+
 
 class WorkstationMCPBridge:
     """Encapsulates local Chroma RAG ingestion/search and dual-Ollama hardware tools."""
@@ -236,8 +241,49 @@ class WorkstationMCPBridge:
         except Exception as exc:
             return f"CPU Ollama request failed: {exc}"
 
+    def read_lines_slice(
+        self, target_path: str, start_line: int = 1, end_line: int = 100
+    ) -> str:
+        """Read a bounded, line-numbered slice of a file inside repo_root."""
+        if start_line < 1 or end_line < start_line:
+            return "Error: start_line must be >= 1 and end_line >= start_line."
+        if (end_line - start_line + 1) > 250:
+            end_line = start_line + 249
+
+        resolved = self._resolve_target_path(target_path)
+        if not resolved.exists() or not resolved.is_file():
+            return f"Error: File not found inside workspace: {target_path}"
+
+        file_lines = resolved.read_text(encoding="utf-8", errors="replace").splitlines()
+        total_lines = len(file_lines)
+        if start_line > total_lines:
+            return f"Error: start_line {start_line} exceeds file length ({total_lines} lines)."
+
+        clamped_end = min(end_line, total_lines)
+        numbered = [
+            f"{idx}: {file_lines[idx - 1]}" for idx in range(start_line, clamped_end + 1)
+        ]
+        header = (
+            f"File: {resolved.relative_to(self.repo_root)} "
+            f"(lines {start_line}-{clamped_end} of {total_lines})"
+        )
+        return header + "\n" + "\n".join(numbered)
+
+    def validate_model_tag(
+        self,
+        model_tag: str,
+        profile_key: str = "candidate",
+        ollama_url: str = "http://127.0.0.1:11434",
+    ) -> str:
+        """Run the 15-second onboarding check for a candidate Ollama model."""
+        validator = ModelOnboardingValidator(ollama_url=ollama_url)
+        report = validator.validate_model(model_tag=model_tag, profile_key=profile_key)
+        return validator.format_report(report)
+
 
 mcp = FastMCP("Workstation-AI-Bridge")
+
+
 bridge = WorkstationMCPBridge()
 
 
@@ -263,6 +309,31 @@ def get_gpu_vram_status() -> str:
 def summarize_on_cpu_llm(text_payload: str) -> str:
     """Offload heavy text parsing or log summarization to the Ryzen 5950X Ollama server."""
     return bridge.offload_to_cpu_worker(prompt=text_payload)
+
+
+
+@mcp.tool()
+def read_file_lines(target_path: str, start_line: int = 1, end_line: int = 100) -> str:
+    """Read an exact, line-numbered slice (max 250 lines) of a workspace file."""
+    return bridge.read_lines_slice(
+        target_path=target_path,
+        start_line=start_line,
+        end_line=end_line,
+    )
+
+
+@mcp.tool()
+def validate_ollama_model(
+    model_tag: str,
+    profile_key: str = "candidate",
+    ollama_url: str = "http://127.0.0.1:11434",
+) -> str:
+    """Verify an Ollama model tag for GPU placement, tool-call behavior, and speed."""
+    return bridge.validate_model_tag(
+        model_tag=model_tag,
+        profile_key=profile_key,
+        ollama_url=ollama_url,
+    )
 
 
 if __name__ == "__main__":

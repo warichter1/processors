@@ -14,3 +14,10 @@
 5. **In-Code Documentation:** Include concise Google-style docstrings for modules, classes, and functions, explicit Python type hints, and brief inline comments for non-obvious logic.
 6. **Code Usability:** Prioritize clear naming, sensible default parameters, explicit `try/except` error handling, and clean `if __name__ == "__main__":` blocks so every file can be both imported by root callers and run standalone.
 7. **Symbol & Signature Preservation:** Always inspect the actual source file via your read/PSI tools before writing usage examples, tests, or refactors. Strictly preserve existing class names, method names, and function signatures (e.g., `MultiAgent`, `initializeAgents`)—never invent placeholder wrapper classes or fabricated method names unless explicitly asked to rename them.
+
+## File Reading & RAG Routing (Large File Protection)
+- **Size-Gated Routing (400-Line Threshold):** Never call `read_file` blindly on large modules (such as `AI/multiAgent.py` at 2,175 lines or `AI/AIServer.py`) for summaries, architecture questions, or symbol lookups.
+- **When to Use `search_project_rag` First:**
+  1. For any question, summary, or audit of files over **400 lines**, call `search_project_rag` from the `workstation-ai` MCP server first with targeted class, method, or concept keywords (`top_k=5`).
+  2. Do NOT use `search_project_rag` alone to generate full-file replacements; if code edits are required on a large file, use `search_project_rag` or `search_files` to identify the exact target lines first, then read/edit only that specific function or class.
+- **When to Use `read_file` Directly:** Use `read_file` directly only on compact files under **400 lines** (such as `AGENTS.md`, `SKILL.md`, `AI/mcp_workstation_server.py`, or unit test files in `AI/tests/`).

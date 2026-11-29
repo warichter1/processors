@@ -1,25 +1,28 @@
-requests==2.33.0
+# Web UI & Document Export
 dash
+Flask==3.1.3
 plotly
 python-docx==1.2.0
-cryptography==50.0.0
-scipy
-# spyder==6.1.1
-urllib3==2.8.0
-pandas==2.3.2
-numpy==2.3.2
-ipython==8.28.0
-Flask==3.1.3
-matplotlib==3.10.8
-scikit-learn
-beautifulsoup4
-# GitPython
-psutil
-#prettytable
-PyQt5
+Werkzeug
+
+# LLM, RAG & Vector Store
+chromadb
 langchain
-langchain-ollama
 langchain-chroma
-langchain-core
-langchain-text-splitter
-langchain_community
+langchain-community
+langchain-ollama
+langchain-text-splitters
+
+# HTTP, Security & System Utilities
+beautifulsoup4
+cryptography==50.0.0
+psutil
+requests==2.33.0
+
+# Data & Scientific Computing
+matplotlib==3.10.8
+numpy==2.3.2
+pandas==2.3.2
+scikit-learn
+scipy
+

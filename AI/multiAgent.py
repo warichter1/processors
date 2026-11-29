@@ -2,42 +2,32 @@
     Multi-agent model
     Author:
 
-    # Terminal 1: Start the server on the new port
-    OLLAMA_HOST=127.0.0.1:11435 ollama serve
-    to Start an agent:
-    Pull to the GPU Server (Port 11434):
-    OLLAMA_HOST=127.0.0.1:11434 ollama pull qwen3.8:27b
-    OLLAMA_HOST=127.0.0.1:11434 ollama pull qwen2.5-coder:32b-instruct-q4_K_M
-    Pull to the CPU Server (Port 11435):
-    OLLAMA_HOST=127.0.0.1:11435 ollama pull qwen2.5-coder:14b-instruct-q4_K_M
-    Build this directly on your CPU instance profile
-    OLLAMA_HOST=127.0.0.1:11435 ollama create cpu-worker -f ./cpu_worker.modelfile
-    Academic Worker
-    OLLAMA_HOST=127.0.0.1:11435 ollama create academic-worker -f ./academic_worker.modelfile
-    GPU Reasoner
-    OLLAMA_HOST=127.0.0.1:11434 ollama create gpu-reasoner -f ./gpu_reasoner.modelfile
-    OLLAMA_HOST=127.0.0.1:11434 ollama create gpu_reasoner38 -f ./gpu_reasoner38.modelfile
-    CUDA_VISIBLE_DEVICES="" OLLAMA_HOST=127.0.0.1:11435 ollama serve
-    Clear cache before run:
-    ollama stop gpu-reasoner
-    ollama stop academic-worker
-"""
-
-"""
-    Multi-agent model
-    Author:
-
     To Start local environment:
     1. Primary Daemon (Dual GPU - Port 11434):
        sudo systemctl restart ollama
        OLLAMA_HOST=127.0.0.1:11434 ollama create gpu-reasoner -f ./gpu_reasoner.modelfile
        Cline:
            OLLAMA_HOST=127.0.0.1:11434 ollama create qwen38-cline27b -f qwen38-cline27b.modelfile
+       DevoxxGenie:
+           OLLAMA_HOST=127.0.0.1:11434 ollama create qwen38-devoxx27b -f qwen38-devoxx27b.modelfile
 
     2. Secondary Instance (Ryzen CPU - Port 11435):
        CUDA_VISIBLE_DEVICES="" OLLAMA_HOST=127.0.0.1:11435 ollama serve
        OLLAMA_HOST=127.0.0.1:11435 ollama create cpu-worker -f ./cpu_worker.modelfile
        OLLAMA_HOST=127.0.0.1:11435 ollama create academic-worker -f ./academic_worker.modelfile
+
+    Pull models to the GPU Server (Port 11434):
+    OLLAMA_HOST=127.0.0.1:11434 ollama pull qwen3.8:27b
+    OLLAMA_HOST=127.0.0.1:11434 ollama pull qwen2.5-coder:32b-instruct-q4_K_M
+    Pull models to the CPU Server (Port 11435):
+    OLLAMA_HOST=127.0.0.1:11435 ollama pull qwen2.5-coder:14b-instruct-q4_K_M
+
+    Shell log monitoring:
+        tail -f ~/.cache/JetBrains/PyCharm*/log/idea.log | grep -iE "devoxx|ollama|tool|exception"
+        tail -f ~/.cache/JetBrains/PyCharm*/log/idea.log | grep -iE "QuotaManager|devoxx"
+    Clear cache:
+        ollama stop gpu-reasoner
+        ollama stop academic-worker
 """
 
 import os
@@ -69,21 +59,27 @@ from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_ollama import OllamaEmbeddings
 if __package__:
     from .logging_config import get_queued_logger
+    from .long_term_memory import LongTermPersonaMemory
     from .request_validation import validate_chat_payload
     from .config.agent_config import (
         ACADEMIC_WORKER_MODEL,
+        DEFAULT_MODEL_PROFILE,
         EMBEDDING_MODEL,
         GPU_REASONER_MODEL,
+        MODEL_PROFILES,
         OLLAMA_CPU_URL,
         OLLAMA_GPU_URL,
     )
 else:
     from logging_config import get_queued_logger
+    from long_term_memory import LongTermPersonaMemory
     from request_validation import validate_chat_payload
     from config.agent_config import (
         ACADEMIC_WORKER_MODEL,
+        DEFAULT_MODEL_PROFILE,
         EMBEDDING_MODEL,
         GPU_REASONER_MODEL,
+        MODEL_PROFILES,
         OLLAMA_CPU_URL,
         OLLAMA_GPU_URL,
     )
@@ -97,28 +93,21 @@ def _active_callback_agent():
     return _ACTIVE_CALLBACK_AGENT.get()
 
 
-def _research_agent_step_callback(step_output):
-    agent = _active_callback_agent()
-    if agent is not None:
-        agent._record_agent_step("research_agent", step_output)
+def _make_step_callback(agent_name):
+    """Factory for per-agent step callbacks that record steps on the active MultiAgent."""
+
+    def step_callback(step_output):
+        agent = _active_callback_agent()
+        if agent is not None:
+            agent._record_agent_step(agent_name, step_output)
+
+    return step_callback
 
 
-def _lead_architect_agent_step_callback(step_output):
-    agent = _active_callback_agent()
-    if agent is not None:
-        agent._record_agent_step("lead_architect", step_output)
-
-
-def _academic_researcher_agent_step_callback(step_output):
-    agent = _active_callback_agent()
-    if agent is not None:
-        agent._record_agent_step("academic_researcher", step_output)
-
-
-def _technical_writer_agent_step_callback(step_output):
-    agent = _active_callback_agent()
-    if agent is not None:
-        agent._record_agent_step("technical_writer", step_output)
+_research_agent_step_callback = _make_step_callback("research_agent")
+_lead_architect_agent_step_callback = _make_step_callback("lead_architect")
+_academic_researcher_agent_step_callback = _make_step_callback("academic_researcher")
+_technical_writer_agent_step_callback = _make_step_callback("technical_writer")
 
 
 def _research_task_callback(task_output):
@@ -141,7 +130,6 @@ def _local_token_counter(text: str) -> int:
 
 # 1. Block the string-matching character approximation warning completely
 warnings.filterwarnings("ignore", message=".*approximate input token count.*")
-warnings.filterwarnings("ignore", category=DeprecationWarning)
 
 # 2. Quiet down the internal CrewAI telemetry log chatters
 logging.getLogger("crewai").setLevel(logging.ERROR)
@@ -326,6 +314,64 @@ class _SourcePageParser(HTMLParser):
             self.text_parts.append(data)
 
 
+class Qwen25ReActAdapter:
+    """Wraps a CrewAI BaseLLM instance to force ReAct tool parsing and normalize raw Qwen 2.5 JSON."""
+
+    def __init__(self, base_llm):
+        self._base_llm = base_llm
+        original_call = base_llm.call
+
+        def _wrapped_call(messages, *args, **kwargs):
+            result = original_call(messages, *args, **kwargs)
+            return self.normalize_raw_tool_json(result)
+
+        base_llm.supports_function_calling = lambda: False
+        base_llm.call = _wrapped_call
+
+    @property
+    def llm(self):
+        return self._base_llm
+
+    @staticmethod
+    def normalize_raw_tool_json(response_text: str) -> str:
+        if not isinstance(response_text, str):
+            return response_text
+        stripped = response_text.strip()
+        if stripped.startswith("<tools>") and stripped.endswith("</tools>"):
+            stripped = stripped[len("<tools>"):-len("</tools>")].strip()
+        elif stripped.startswith("<tool_call>") and stripped.endswith("</tool_call>"):
+            stripped = stripped[len("<tool_call>"):-len("</tool_call>")].strip()
+        elif stripped.startswith("```"):
+            lines = stripped.splitlines()
+            if len(lines) >= 3 and lines[-1].strip() == "```":
+                stripped = "\n".join(lines[1:-1]).strip()
+
+        if not (stripped.startswith("{") and stripped.endswith("}")):
+            return response_text
+        try:
+            payload = json.loads(stripped)
+        except (ValueError, TypeError):
+            return response_text
+
+        if isinstance(payload, dict) and "name" in payload and (
+            "arguments" in payload or "parameters" in payload
+        ):
+            tool_name = str(payload["name"]).strip()
+            raw_args = payload.get("arguments", payload.get("parameters", {}))
+            args_json = raw_args if isinstance(raw_args, str) else json.dumps(raw_args)
+            return f"Action: {tool_name}\nAction Input: {args_json}"
+        return response_text
+
+
+def _build_crew_llm(model_name: str, base_url: str, timeout: int):
+    """Instantiate a CrewAI LLM, adapting Qwen 2.5 / academic-worker tags for ReAct tool parsing."""
+    base_llm = LLM(model=model_name, base_url=base_url, timeout=timeout)
+    lowered = model_name.lower()
+    if "2.5" in lowered or "25" in lowered or "academic-worker" in lowered:
+        return Qwen25ReActAdapter(base_llm).llm
+    return base_llm
+
+
 class MultiAgent:
     """Multi-agent model leveraging native file execution bypass strings"""
 
@@ -334,9 +380,18 @@ class MultiAgent:
         targetDir="/home/wrichter/Documents/Code/Projects/Python/processors/AI",
         debug=True,
         web_search=True,
+        model_profile=DEFAULT_MODEL_PROFILE,
+        architect_model=None,
+        research_model=None,
     ):
         print("Initializing Multi-agent environment configuration...")
         self.TARGET_DIR = targetDir
+        self.model_profile = (
+            model_profile if model_profile in MODEL_PROFILES else DEFAULT_MODEL_PROFILE
+        )
+        profile_cfg = MODEL_PROFILES[self.model_profile]
+        self.architect_model = architect_model or profile_cfg["architect_model"]
+        self.research_model = research_model or profile_cfg["research_model"]
         os.makedirs(self.TARGET_DIR, exist_ok=True)
         self.starttime = time.time()
         self.log_dir = os.path.join(self.TARGET_DIR, "logs")
@@ -384,50 +439,13 @@ class MultiAgent:
                 raise ValueError("max_results must be between 1 and 10.")
 
             started_at = time.perf_counter()
-            direct_urls = []
-            for match in re.findall(r"https?://[^\s<>]+", query, flags=re.IGNORECASE):
-                url = match.rstrip(".,;!?)")
-                validated_url = self._validated_public_url(url)
-                if validated_url and validated_url not in direct_urls:
-                    direct_urls.append(validated_url)
-                if len(direct_urls) == 2:
-                    break
+            direct_urls = self._extract_direct_urls(
+                re.findall(r"https?://[^\s<>]+", query, flags=re.IGNORECASE)
+            )
             search_query = self._sanitize_search_query(query).strip()
-            try:
-                response = requests.get(
-                    "https://html.duckduckgo.com/html/",
-                    params={"q": search_query},
-                    headers={"User-Agent": "Mozilla/5.0 (compatible; MultiAgentResearch/1.0)"},
-                    timeout=(5, 15),
-                )
-                response.raise_for_status()
-            except requests.RequestException as exc:
-                duration_s = round(time.perf_counter() - started_at, 6)
-                self._log_profile(
-                    "internet_search_failed",
-                    duration_s=duration_s,
-                    error_type=type(exc).__name__,
-                    error="Search provider request failed.",
-                )
-                raise RuntimeError(
-                    f"Internet search failed ({type(exc).__name__})."
-                ) from exc
-
-            parser = _DuckDuckGoResultParser()
-            parser.feed(response.text)
-            search_results = []
-            for item in parser.results[:max_results]:
-                href = urljoin("https://html.duckduckgo.com/html/", item["href"] or "")
-                query_values = parse_qs(urlsplit(href).query).get("uddg")
-                if query_values:
-                    href = query_values[0]
-                href = self._validated_public_url(href)
-                if not href:
-                    continue
-                snippet = item["snippet"] or "No summary available."
-                search_results.append(
-                    {"title": item["title"], "url": href, "snippet": snippet}
-                )
+            search_results = self._search_provider_results(
+                search_query, max_results, started_at
+            )
 
             if not search_results and not direct_urls:
                 self._log_profile(
@@ -440,61 +458,119 @@ class MultiAgent:
                     "Internet search returned no parseable results; the provider may be unavailable or have changed its page format."
                 )
 
-            sources = []
-            source_indexes = {}
-            for url in direct_urls:
-                sources.append(
-                    {
-                        "title": "",
-                        "url": url,
-                        "snippet": "User-supplied source URL.",
-                    }
-                )
-                source_indexes[url] = len(sources) - 1
-            for result in search_results:
-                if result["url"] in source_indexes:
-                    source = sources[source_indexes[result["url"]]]
-                    source["title"] = result["title"]
-                    source["snippet"] = result["snippet"]
-                    continue
-                sources.append(result)
-                source_indexes[result["url"]] = len(sources) - 1
-            sources = sources[:max_results]
-
-            evidence = []
-            fetched_count = 0
-            for source_id, source in enumerate(sources, start=1):
-                fetched_source = None
-                if fetched_count < 2:
-                    fetched_source, fetch_error = self._fetch_public_page(source["url"])
-                    fetched_count += 1
-                else:
-                    fetch_error = "fetch_limit_reached"
-
-                title = source["title"] or (fetched_source or {}).get("title") or "Source"
-                entry = [
-                    f"[S{source_id}] {title}",
-                    f"URL: {source['url']}",
-                ]
-                if fetched_source:
-                    entry.append("Fetched page excerpt: " + fetched_source["text"])
-                else:
-                    entry.append("Search snippet: " + source["snippet"])
-                    entry.append(f"Page content unavailable: {fetch_error}.")
-                evidence.append("\n".join(entry))
+            sources = self._merge_search_sources(direct_urls, search_results, max_results)
+            evidence = self._build_search_evidence(sources)
 
             self._log_profile(
                 "internet_search_complete",
                 duration_s=round(time.perf_counter() - started_at, 6),
                 result_count=len(sources),
-                fetched_count=sum(
-                    "Fetched page excerpt:" in item for item in evidence
-                ),
+                fetched_count=sum("Fetched page excerpt:" in item for item in evidence),
                 query_length=len(search_query),
             )
             return "\n\n".join(evidence)
 
         return internet_search
+
+    def _extract_direct_urls(self, source_urls):
+        direct_urls = []
+        for url in source_urls:
+            if isinstance(url, str) and url.strip():
+                validated_url = self._validated_public_url(url.strip())
+                if validated_url and validated_url not in direct_urls:
+                    direct_urls.append(validated_url)
+        return direct_urls
+
+    def _search_provider_results(self, search_query, max_results, started_at):
+        try:
+            response = requests.get(
+                "https://html.duckduckgo.com/html/",
+                params={"q": search_query},
+                headers={
+                    "User-Agent": (
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/124.0.0.0 Safari/537.36"
+                    ),
+                    "Accept-Language": "en-US,en;q=0.9",
+                },
+                timeout=15,
+            )
+            response.raise_for_status()
+        except requests.RequestException as exc:
+            self._log_profile(
+                "internet_search_failed",
+                duration_s=round(time.perf_counter() - started_at, 6),
+                error_type=type(exc).__name__,
+                error="Search provider request failed.",
+            )
+            raise RuntimeError(
+                f"Internet search failed ({type(exc).__name__})."
+            ) from exc
+
+        parser = _DuckDuckGoResultParser()
+        parser.feed(response.text)
+        search_results = []
+        for item in parser.results[:max_results]:
+            href = urljoin("https://html.duckduckgo.com/html/", item["href"] or "")
+            query_values = parse_qs(urlsplit(href).query).get("uddg")
+            if query_values:
+                href = query_values[0]
+            href = self._validated_public_url(href)
+            if not href:
+                continue
+            snippet = item["snippet"] or "No summary available."
+            search_results.append(
+                {"title": item["title"], "url": href, "snippet": snippet}
+            )
+        return search_results
+
+    @staticmethod
+    def _merge_search_sources(direct_urls, search_results, max_results):
+        sources = []
+        source_indexes = {}
+        for url in direct_urls:
+            sources.append(
+                {
+                    "title": "",
+                    "url": url,
+                    "snippet": "User-supplied source URL.",
+                }
+            )
+            source_indexes[url] = len(sources) - 1
+        for result in search_results:
+            if result["url"] in source_indexes:
+                source = sources[source_indexes[result["url"]]]
+                source["title"] = result["title"]
+                source["snippet"] = result["snippet"]
+                continue
+            sources.append(result)
+            source_indexes[result["url"]] = len(sources) - 1
+        return sources[:max_results]
+
+    def _build_search_evidence(self, sources):
+        evidence = []
+        fetched_count = 0
+        for source_id, source in enumerate(sources, start=1):
+            fetched_source = None
+            if fetched_count < 2:
+                fetched_source, fetch_error = self._fetch_public_page(source["url"])
+                fetched_count += 1
+            else:
+                fetch_error = "fetch_limit_reached"
+
+            title = source["title"] or (fetched_source or {}).get("title") or "Source"
+            entry = [
+                f"[S{source_id}] {title}",
+                f"URL: {source['url']}",
+            ]
+            if fetched_source:
+                entry.append("Fetched page excerpt: " + fetched_source["text"])
+            else:
+                entry.append("Search snippet: " + source["snippet"])
+                entry.append(f"Page content unavailable: {fetch_error}.")
+            evidence.append("\n".join(entry))
+        return evidence
 
     def _log_profile(self, event, **fields):
         if not self.debug:
@@ -859,26 +935,39 @@ class MultiAgent:
             tool_name=tool_name,
         )
 
-    def _record_task_complete(self, task_name, task_output, next_agent=None):
-        now = time.perf_counter()
-        started_at = self._task_last_completed_at
-        self._task_last_completed_at = now
-        duration = round(now - started_at, 6) if started_at is not None else None
-        if next_agent:
-            self._agent_step_baselines[next_agent] = now
-            self._active_task_name = "Architect"
-        self.getTime(f"{task_name} Task Complete")
+    def _tokens_per_second(self, token_count, duration_ns):
+        """Calculate tokens per second from token count and duration in nanoseconds."""
+        if (
+            isinstance(token_count, (int, float))
+            and isinstance(duration_ns, (int, float))
+            and token_count > 0
+            and duration_ns > 0
+        ):
+            return round(token_count / (duration_ns / 1_000_000_000), 3)
+        return None
 
-        raw_output = getattr(task_output, "raw", "") or ""
-        agent = getattr(task_output, "agent", None)
-        self._log_profile(
-            "task_complete",
-            task=task_name,
-            task_duration_s=duration,
-            duration_basis="kickoff_or_previous_task_callback_to_this_task_callback",
-            output_chars=len(raw_output),
-            agent=str(agent) if agent else None,
-        )
+    def _nanoseconds_to_seconds(self, value):
+        """Convert nanoseconds to seconds."""
+        if isinstance(value, (int, float)) and value > 0:
+            return round(value / 1_000_000_000, 6)
+        return None
+
+    def _tokens_per_second(self, token_count, duration_ns):
+        """Calculate tokens per second from token count and duration in nanoseconds."""
+        if (
+            isinstance(token_count, (int, float))
+            and isinstance(duration_ns, (int, float))
+            and token_count > 0
+            and duration_ns > 0
+        ):
+            return round(token_count / (duration_ns / 1_000_000_000), 3)
+        return None
+
+    def _nanoseconds_to_seconds(self, value):
+        """Convert nanoseconds to seconds."""
+        if isinstance(value, (int, float)) and value > 0:
+            return round(value / 1_000_000_000, 6)
+        return None
 
     def install_llm_request_metrics(self):
         """Record request latency and token usage from CrewAI LLM lifecycle events."""
@@ -1155,15 +1244,15 @@ class MultiAgent:
             if user_prompt is not None
             else WORKFLOW_LLM_TIMEOUT_SECONDS
         )
-        gpu_reasoner_llm = LLM(
-            model=ARCHITECT_MODEL,
-            base_url="http://127.0.0.1:11434",
+        gpu_reasoner_llm = _build_crew_llm(
+            model_name=self.architect_model,
+            base_url=OLLAMA_GPU_URL,
             timeout=llm_timeout,
         )
         # Port 11435 = 16-Thread Ryzen CPU Profile (14B Quantized Model)
-        cpu_academic_llm = LLM(
-            model=RESEARCH_MODEL,
-            base_url="http://127.0.0.1:11435",
+        cpu_academic_llm = _build_crew_llm(
+            model_name=self.research_model,
+            base_url=OLLAMA_CPU_URL,
             timeout=llm_timeout,
         )
         self.getTime('LLM Configuration Complete')
@@ -1197,7 +1286,7 @@ class MultiAgent:
             role=architect_instructions["role"],
             goal=architect_instructions["goal"],
             backstory=architect_instructions["backstory"],
-            llm=cpu_academic_llm if user_prompt is not None else gpu_reasoner_llm,
+            llm=gpu_reasoner_llm,
             tools=[],
             allow_delegation=False,
             verbose=self.debug,
@@ -1293,8 +1382,13 @@ class MultiAgent:
 
     def resetAgents(self):
         """Reset agent to clear cache"""
-        for agent in self.agents.keys():
-            command = ['ollama', ]
+        # Clear any cached data for the agents
+        self._agent_step_times.clear()
+        self._agent_step_baselines.clear()
+        self._agent_step_counts.clear()
+        self._agent_tool_counts.clear()
+        self._task_last_completed_at = None
+        self._active_task_name = "setup"
 
     def initialize_local_rag(self):
         """Loads bge-large embeddings locally using your Ollama CPU endpoint on port 11435"""
@@ -1519,14 +1613,25 @@ class MultiAgent:
 class MultiAgentWorkflow:
     """Reusable interface for the multi-agent workflow and web chat."""
 
-    def __init__(self, target_dir=None, debug=True, web_search=True):
+    def __init__(
+        self,
+        target_dir=None,
+        debug=True,
+        web_search=True,
+        model_profile=DEFAULT_MODEL_PROFILE,
+    ):
         if target_dir is None:
-            self.agent = MultiAgent(debug=debug, web_search=web_search)
+            self.agent = MultiAgent(
+                debug=debug,
+                web_search=web_search,
+                model_profile=model_profile,
+            )
         else:
             self.agent = MultiAgent(
                 targetDir=target_dir,
                 debug=debug,
                 web_search=web_search,
+                model_profile=model_profile,
             )
         self._request_lock = threading.Lock()
         log_directory = os.path.join(self.agent.TARGET_DIR, "logs")
@@ -1536,6 +1641,26 @@ class MultiAgentWorkflow:
             "webserver.log",
             "%(asctime)s %(levelname)s %(message)s",
         )
+        memory_dir = os.path.join(self.agent.TARGET_DIR, "chromePersonaMemoryDb")
+        self.long_term_memory = LongTermPersonaMemory(persist_dir=memory_dir)
+
+    def set_model_profile(self, profile_key: str) -> str:
+        """Switch the active Ollama model profile (v2.5, v3, v3.8) safely."""
+        if profile_key not in MODEL_PROFILES:
+            raise ValueError(f"Unsupported model profile: {profile_key}")
+        with self._request_lock:
+            profile_cfg = MODEL_PROFILES[profile_key]
+            self.agent.model_profile = profile_key
+            self.agent.architect_model = profile_cfg["architect_model"]
+            self.agent.research_model = profile_cfg["research_model"]
+            self.logger.info(
+                "Switched active model profile",
+                extra={
+                    "profile": profile_key,
+                    "architect_model": self.agent.architect_model,
+                },
+            )
+            return profile_key
 
     def respond(
         self,
@@ -1636,11 +1761,23 @@ class MultiAgentWorkflow:
             ai_agents._agent_step_baselines.clear()
             ai_agents._agent_step_counts.clear()
             ai_agents._agent_tool_counts.clear()
+            effective_memories = list(research_memories or [])
+            if not offline and getattr(self, "long_term_memory", None) is not None:
+                semantic_hits = self.long_term_memory.recall(prompt, top_k=3)
+                seen_lessons = {
+                    str(item.get("lesson", "")).strip() for item in effective_memories
+                }
+                for hit in semantic_hits:
+                    lesson_text = str(hit.get("lesson", "")).strip()
+                    if lesson_text and lesson_text not in seen_lessons:
+                        effective_memories.append(hit)
+                        seen_lessons.add(lesson_text)
+
             ai_agents.initializeAgents(
                 user_prompt=prompt,
                 conversation=model_conversation,
                 web_research_context=web_research_context,
-                research_memories=research_memories,
+                research_memories=effective_memories,
                 factual_results=factual_results,
             )
             ai_agents.install_llm_request_metrics()
