@@ -384,6 +384,17 @@ class MultiAgent:
         architect_model=None,
         research_model=None,
     ):
+        """
+        Initialize the MultiAgent system.
+        
+        Args:
+            targetDir: Directory path where generated files and logs will be stored
+            debug: Enable debug mode for detailed logging
+            web_search: Enable web search functionality
+            model_profile: Profile specifying which LLM models to use
+            architect_model: Override default architect model
+            research_model: Override default research model
+        """
         print("Initializing Multi-agent environment configuration...")
         self.TARGET_DIR = targetDir
         self.model_profile = (
@@ -1957,6 +1968,19 @@ class WorkflowRunner:
         target_dir=None,
         debug=True,
     ):
+        """
+        Initialize the WorkflowRunner.
+        
+        Args:
+            benchmark: Run in benchmark mode instead of generation mode
+            benchmark_repetitions: Number of repetitions for benchmarking
+            benchmark_max_tokens: Maximum tokens for benchmarking
+            no_cache: Disable caching
+            clear_cache: Clear existing cache
+            offline: Run in offline mode (no web search)
+            target_dir: Override the target directory for file operations
+            debug: Enable debug mode for detailed logging
+        """
         self.benchmark = bool(benchmark)
         self.benchmark_repetitions = benchmark_repetitions
         self.benchmark_max_tokens = benchmark_max_tokens

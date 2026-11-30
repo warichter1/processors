@@ -1,4 +1,10 @@
 FROM qwen3-coder:30b
-PARAMETER num_ctx 24576
-PARAMETER num_predict 4096
+
+# Keep context comfortable for dual RTX 3060s (24GB total VRAM)
+PARAMETER num_ctx 32768
 PARAMETER temperature 0.1
+PARAMETER top_p 0.8
+PARAMETER top_k 20
+PARAMETER repeat_penalty 1.05
+
+SYSTEM """You are a precise Python code reviewer. Execute tool calls directly without pre-action narration. Never invent issues when attributes are initialized via default parameters."""
