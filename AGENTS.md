@@ -1,5 +1,10 @@
 # Repository Workspace & Python Design Standards
 
+## Python Environment & Execution Rules
+- **Always use the project virtual environment**: `/home/wrichter/Documents/Code/Projects/Python/processors/.venv/bin/python`
+- **Never call bare `python`, `python3`, `pip`, or `pytest`**: Always prefix commands with `.venv/bin/` (e.g., `.venv/bin/python script.py`, `.venv/bin/pytest`, `.venv/bin/pip list`).
+- Do not waste tool calls searching for virtual environments or checking system Python paths.
+
 ## Environment & Architecture
 - **Repo Root:** `/home/wrichter/Documents/Code/Projects/Python/processors/`
 - **Platform:** Native Ubuntu Linux (bare-metal). Never suggest Dockerfiles, containers, or external cloud API keys.

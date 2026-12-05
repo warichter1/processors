@@ -2,7 +2,8 @@ FROM qwen3-coder:30b
 
 # Keep context comfortable for dual RTX 3060s (24GB total VRAM)
 PARAMETER num_ctx 32768
-PARAMETER temperature 0.1
+PARAMETER num_predict 8192
+PARAMETER temperature 0.2
 PARAMETER top_p 0.8
 PARAMETER top_k 20
 PARAMETER repeat_penalty 1.05

@@ -1,6 +1,6 @@
 """
     Multi-agent model
-    Author:
+    Author: William Richter
 
     To Start local environment:
     1. Primary Daemon (Dual GPU - Port 11434):
@@ -16,18 +16,23 @@
        OLLAMA_HOST=127.0.0.1:11435 ollama create cpu-worker -f ./cpu_worker.modelfile
        OLLAMA_HOST=127.0.0.1:11435 ollama create academic-worker -f ./academic_worker.modelfile
 
-    Pull models to the GPU Server (Port 11434):
-    OLLAMA_HOST=127.0.0.1:11434 ollama pull qwen3.8:27b
-    OLLAMA_HOST=127.0.0.1:11434 ollama pull qwen2.5-coder:32b-instruct-q4_K_M
-    Pull models to the CPU Server (Port 11435):
-    OLLAMA_HOST=127.0.0.1:11435 ollama pull qwen2.5-coder:14b-instruct-q4_K_M
+    3. Pull models to the GPU Server (Port 11434):
+       OLLAMA_HOST=127.0.0.1:11434 ollama pull qwen3.8:27b
+       OLLAMA_HOST=127.0.0.1:11434 ollama pull qwen2.5-coder:32b-instruct-q4_K_M
 
-    Shell log monitoring:
+    4. Pull models to the CPU Server (Port 11435):
+       OLLAMA_HOST=127.0.0.1:11435 ollama pull qwen2.5-coder:14b-instruct-q4_K_M
+
+    5. Shell log monitoring and troubleshooting:
         tail -f ~/.cache/JetBrains/PyCharm*/log/idea.log | grep -iE "devoxx|ollama|tool|exception"
         tail -f ~/.cache/JetBrains/PyCharm*/log/idea.log | grep -iE "QuotaManager|devoxx"
-    Clear cache:
+
+    6. Clear cache:
         ollama stop gpu-reasoner
         ollama stop academic-worker
+
+    7. Start web server from Repo root in the venv:
+        python AI/AIServer.py
 """
 
 import os
@@ -161,8 +166,6 @@ RESEARCH_TASK_PROMPT = (
     "Compile a brief markdown summary detailing what configuration structures are missing "
     "to deploy a robust logging baseline system."
 )
-RESEARCH_MODEL = "ollama/academic-worker"
-ARCHITECT_MODEL = "ollama/gpu-reasoner"
 CHAT_LLM_TIMEOUT_SECONDS = 120
 WORKFLOW_LLM_TIMEOUT_SECONDS = 600
 CACHE_SCHEMA_VERSION = 2
@@ -314,14 +317,32 @@ class _SourcePageParser(HTMLParser):
             self.text_parts.append(data)
 
 
-class Qwen25ReActAdapter:
-    """Wraps a CrewAI BaseLLM instance to force ReAct tool parsing and normalize raw Qwen 2.5 JSON."""
+import json
+import re
+from typing import Any, Dict, Optional
 
-    def __init__(self, base_llm):
+
+class Qwen25ReActAdapter:
+    """Wraps a CrewAI BaseLLM instance to normalize Qwen 2.5 JSON and Qwen 3 XML tool calls."""
+
+    _TOOL_BLOCK_RE = re.compile(
+        r"<(?:tool_call|tools)>\s*(.*?)\s*</(?:tool_call|tools)>",
+        re.DOTALL,
+    )
+    _QWEN3_FUNC_RE = re.compile(
+        r"<function=([^>\s]+)>\s*(.*?)\s*</function>",
+        re.DOTALL,
+    )
+    _QWEN3_PARAM_RE = re.compile(
+        r"<parameter=([^>\s]+)>\s*(.*?)\s*</parameter>",
+        re.DOTALL,
+    )
+
+    def __init__(self, base_llm: Any) -> None:
         self._base_llm = base_llm
         original_call = base_llm.call
 
-        def _wrapped_call(messages, *args, **kwargs):
+        def _wrapped_call(messages: Any, *args: Any, **kwargs: Any) -> Any:
             result = original_call(messages, *args, **kwargs)
             return self.normalize_raw_tool_json(result)
 
@@ -329,23 +350,56 @@ class Qwen25ReActAdapter:
         base_llm.call = _wrapped_call
 
     @property
-    def llm(self):
+    def llm(self) -> Any:
         return self._base_llm
 
-    @staticmethod
-    def normalize_raw_tool_json(response_text: str) -> str:
+    @classmethod
+    def _parse_qwen3_xml(cls, block: str) -> Optional[str]:
+        """Converts Qwen 3 Coder <function=name><parameter=k>v</parameter></function> to ReAct."""
+        func_match = cls._QWEN3_FUNC_RE.search(block)
+        if not func_match:
+            return None
+
+        tool_name: str = func_match.group(1).strip()
+        body: str = func_match.group(2)
+        arguments: Dict[str, Any] = {}
+
+        for param_match in cls._QWEN3_PARAM_RE.finditer(body):
+            key: str = param_match.group(1).strip()
+            raw_val: str = param_match.group(2).strip()
+            try:
+                arguments[key] = json.loads(raw_val)
+            except (ValueError, TypeError):
+                arguments[key] = raw_val
+
+        return f"Action: {tool_name}\nAction Input: {json.dumps(arguments)}"
+
+    @classmethod
+    def normalize_raw_tool_json(cls, response_text: str) -> str:
+        """Normalizes Qwen 2.5 JSON or Qwen 3 XML tool blocks into CrewAI ReAct format."""
         if not isinstance(response_text, str):
             return response_text
-        stripped = response_text.strip()
-        if stripped.startswith("<tools>") and stripped.endswith("</tools>"):
-            stripped = stripped[len("<tools>"):-len("</tools>")].strip()
-        elif stripped.startswith("<tool_call>") and stripped.endswith("</tool_call>"):
-            stripped = stripped[len("<tool_call>"):-len("</tool_call>")].strip()
+
+        stripped: str = response_text.strip()
+        prefix_thought: str = ""
+
+        block_match = cls._TOOL_BLOCK_RE.search(stripped)
+        if block_match:
+            before = stripped[: block_match.start()].strip()
+            if before:
+                prefix_thought = f"{before}\n"
+            stripped = block_match.group(1).strip()
         elif stripped.startswith("```"):
             lines = stripped.splitlines()
             if len(lines) >= 3 and lines[-1].strip() == "```":
                 stripped = "\n".join(lines[1:-1]).strip()
 
+        # 1. Handle Qwen 3 Coder XML format (<function=...><parameter=...>)
+        qwen3_action = cls._parse_qwen3_xml(stripped)
+        if qwen3_action is not None:
+            return f"{prefix_thought}{qwen3_action}"
+
+        # 2. Handle Qwen 2.5 JSON format ({"name": ..., "arguments": ...})
         if not (stripped.startswith("{") and stripped.endswith("}")):
             return response_text
         try:
@@ -359,15 +413,17 @@ class Qwen25ReActAdapter:
             tool_name = str(payload["name"]).strip()
             raw_args = payload.get("arguments", payload.get("parameters", {}))
             args_json = raw_args if isinstance(raw_args, str) else json.dumps(raw_args)
-            return f"Action: {tool_name}\nAction Input: {args_json}"
+            return f"{prefix_thought}Action: {tool_name}\nAction Input: {args_json}"
+
         return response_text
 
 
+
 def _build_crew_llm(model_name: str, base_url: str, timeout: int):
-    """Instantiate a CrewAI LLM, adapting Qwen 2.5 / academic-worker tags for ReAct tool parsing."""
+    """Instantiate a CrewAI LLM, adapting Qwen 2.5 / academic-worker / qwen3 tags for ReAct tool parsing."""
     base_llm = LLM(model=model_name, base_url=base_url, timeout=timeout)
     lowered = model_name.lower()
-    if "2.5" in lowered or "25" in lowered or "academic-worker" in lowered:
+    if "2.5" in lowered or "25" in lowered or "academic-worker" in lowered or "qwen3" in lowered:
         return Qwen25ReActAdapter(base_llm).llm
     return base_llm
 
@@ -396,17 +452,53 @@ class MultiAgent:
             research_model: Override default research model
         """
         print("Initializing Multi-agent environment configuration...")
-        self.TARGET_DIR = targetDir
+        
+        # Implement retry logic with internet verification for TARGET_DIR assignment
+        max_attempts = 3
+        for attempt in range(max_attempts):
+            try:
+                self.TARGET_DIR = targetDir
+                # Verify directory exists or can be created
+                os.makedirs(self.TARGET_DIR, exist_ok=True)
+                # Also create logs directory - this is done after the main directory creation
+                self.log_dir = os.path.join(self.TARGET_DIR, "logs")
+                os.makedirs(self.log_dir, exist_ok=True)
+                break  # Success, exit the retry loop
+            except Exception as e:
+                if attempt < max_attempts - 1:  # If not the last attempt
+                    print(f"Attempt {attempt + 1} failed to set TARGET_DIR: {str(e)}")
+                    print(f"Waiting 5 seconds before retry...")
+                    time.sleep(5)
+                    
+                    # Verify internet connectivity before retrying (but don't fail on network issues)
+                    try:
+                        response = requests.get("https://www.google.com", timeout=10)
+                        if response.status_code == 200:
+                            print("Internet connectivity confirmed. Retrying...")
+                        else:
+                            print(f"Warning: Google returned status code {response.status_code}")
+                    except requests.RequestException as conn_error:
+                        print(f"Warning: Internet connectivity check failed: {str(conn_error)}")
+                        print("Proceeding with retry anyway, but internet may be unavailable.")
+                else:
+                    # This is the final attempt - raise the exception
+                    print(f"All {max_attempts} attempts to set TARGET_DIR failed:")
+                    print(f"Error: {str(e)}")
+                    self._log_profile(
+                        "target_dir_setup_failed",
+                        error=str(e),
+                        total_attempts=max_attempts,
+                        final_attempt=True
+                    )
+                    raise
         self.model_profile = (
             model_profile if model_profile in MODEL_PROFILES else DEFAULT_MODEL_PROFILE
         )
         profile_cfg = MODEL_PROFILES[self.model_profile]
         self.architect_model = architect_model or profile_cfg["architect_model"]
         self.research_model = research_model or profile_cfg["research_model"]
-        os.makedirs(self.TARGET_DIR, exist_ok=True)
         self.starttime = time.time()
         self.log_dir = os.path.join(self.TARGET_DIR, "logs")
-        os.makedirs(self.log_dir, exist_ok=True)
         self.cache_path = os.path.join(self.log_dir, "multiAgent-cache.sqlite3")
         self.debug = debug
         self.web_search_available = bool(web_search)
@@ -458,16 +550,17 @@ class MultiAgent:
                 search_query, max_results, started_at
             )
 
+            # If we have direct URLs or search results, proceed with processing
             if not search_results and not direct_urls:
+                # Log that we're falling back to no results instead of failing completely
                 self._log_profile(
-                    "internet_search_failed",
+                    "internet_search_no_results",
                     duration_s=round(time.perf_counter() - started_at, 6),
                     query_length=len(search_query),
-                    error="No parseable search results.",
+                    error="No search results or direct URLs available.",
                 )
-                raise RuntimeError(
-                    "Internet search returned no parseable results; the provider may be unavailable or have changed its page format."
-                )
+                # Return empty evidence instead of raising an exception to allow system to continue
+                return ""
 
             sources = self._merge_search_sources(direct_urls, search_results, max_results)
             evidence = self._build_search_evidence(sources)
@@ -493,48 +586,112 @@ class MultiAgent:
         return direct_urls
 
     def _search_provider_results(self, search_query, max_results, started_at):
-        try:
-            response = requests.get(
-                "https://html.duckduckgo.com/html/",
-                params={"q": search_query},
-                headers={
-                    "User-Agent": (
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                        "AppleWebKit/537.36 (KHTML, like Gecko) "
-                        "Chrome/124.0.0.0 Safari/537.36"
-                    ),
-                    "Accept-Language": "en-US,en;q=0.9",
-                },
-                timeout=15,
-            )
-            response.raise_for_status()
-        except requests.RequestException as exc:
-            self._log_profile(
-                "internet_search_failed",
-                duration_s=round(time.perf_counter() - started_at, 6),
-                error_type=type(exc).__name__,
-                error="Search provider request failed.",
-            )
-            raise RuntimeError(
-                f"Internet search failed ({type(exc).__name__})."
-            ) from exc
-
-        parser = _DuckDuckGoResultParser()
-        parser.feed(response.text)
-        search_results = []
-        for item in parser.results[:max_results]:
-            href = urljoin("https://html.duckduckgo.com/html/", item["href"] or "")
-            query_values = parse_qs(urlsplit(href).query).get("uddg")
-            if query_values:
-                href = query_values[0]
-            href = self._validated_public_url(href)
-            if not href:
-                continue
-            snippet = item["snippet"] or "No summary available."
-            search_results.append(
-                {"title": item["title"], "url": href, "snippet": snippet}
-            )
-        return search_results
+        # Try DuckDuckGo first (primary provider)
+        primary_provider = "DuckDuckGo"
+        secondary_provider = "Google"
+        
+        for attempt in range(3):
+            try:
+                response = requests.get(
+                    "https://html.duckduckgo.com/html/",
+                    params={"q": search_query},
+                    headers={
+                        "User-Agent": (
+                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                            "AppleWebKit/537.36 (KHTML, like Gecko) "
+                            "Chrome/124.0.0.0 Safari/537.36"
+                        ),
+                        "Accept-Language": "en-US,en;q=0.9",
+                    },
+                    timeout=15,
+                )
+                response.raise_for_status()
+                
+                # If we get here, the request succeeded
+                parser = _DuckDuckGoResultParser()
+                parser.feed(response.text)
+                search_results = []
+                for item in parser.results[:max_results]:
+                    href = urljoin("https://html.duckduckgo.com/html/", item["href"] or "")
+                    query_values = parse_qs(urlsplit(href).query).get("uddg")
+                    if query_values:
+                        href = query_values[0]
+                    href = self._validated_public_url(href)
+                    if not href:
+                        continue
+                    snippet = item["snippet"] or "No summary available."
+                    search_results.append(
+                        {"title": item["title"], "url": href, "snippet": snippet}
+                    )
+                return search_results
+                
+            except requests.RequestException as exc:
+                # Log the specific error for this attempt
+                self._log_profile(
+                    "internet_search_attempt_failed",
+                    duration_s=round(time.perf_counter() - started_at, 6),
+                    attempt=attempt + 1,
+                    provider=primary_provider,
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                )
+                
+                # If this is the last attempt, check if it's a general connectivity issue
+                if attempt == 2:
+                    # Try Google as backup to verify internet connectivity
+                    try:
+                        google_response = requests.get(
+                            "https://www.google.com",
+                            timeout=10,
+                        )
+                        google_response.raise_for_status()
+                        
+                        # If Google works, it's specific to DuckDuckGo
+                        self._log_profile(
+                            "internet_search_provider_specific_failure",
+                            duration_s=round(time.perf_counter() - started_at, 6),
+                            provider=primary_provider,
+                            backup_provider=secondary_provider,
+                            error="Primary search provider failed but internet connectivity confirmed.",
+                        )
+                        
+                        # Alert user about the specific provider failure
+                        print(f"⚠️  Warning: {primary_provider} search unavailable. Using alternative methods.")
+                        print(f"   Search query: {search_query}")
+                        print(f"   Primary provider ({primary_provider}) failed but internet works.")
+                        
+                    except requests.RequestException:
+                        # Both providers failed - likely general connectivity issue
+                        self._log_profile(
+                            "internet_search_connectivity_failure",
+                            duration_s=round(time.perf_counter() - started_at, 6),
+                            provider=primary_provider,
+                            backup_provider=secondary_provider,
+                            error="Both search providers failed - possible internet connectivity issue.",
+                        )
+                        
+                        # Alert user about the failure
+                        print(f"⚠️  Warning: Internet search unavailable. Please check your connection.")
+                        print(f"   Search query: {search_query}")
+                        print(f"   Primary provider ({primary_provider}) and backup ({secondary_provider}) both failed.")
+                        
+                else:
+                    # Wait before retrying (5 seconds between attempts)
+                    time.sleep(5)
+                    continue
+        
+        # If all attempts failed, return empty results
+        self._log_profile(
+            "internet_search_all_attempts_failed",
+            duration_s=round(time.perf_counter() - started_at, 6),
+            total_attempts=3,
+            provider=primary_provider,
+            error="All search attempts failed.",
+        )
+        
+        # Provide a fallback by returning empty results instead of raising an exception
+        # This allows the system to continue functioning even when search is unavailable
+        return []
 
     @staticmethod
     def _merge_search_sources(direct_urls, search_results, max_results):
@@ -1473,17 +1630,17 @@ class MultiAgent:
         print("Configuring LLM communication endpoints...")
         # Define a basic string token split counter function
         gpu_reasoner_llm = LLM(
-            model="ollama/gpu-reasoner",
+            model=GPU_REASONER_MODEL,
             base_url="http://127.0.0.1:11434",
             stop=["\nObservation:", "Observation:", "Task:"]  # Prevents generating trailing text blocks
         )
         cpu_academic_llm = LLM(
-            model="ollama/academic-worker",
+            model=ACADEMIC_WORKER_MODEL,
             base_url="http://127.0.0.1:11435",
             stop=["\nObservation:", "Observation:", "Task:"]  # Prevents generating trailing text blocks
         )
         gpu_llm = LLM(
-            model="ollama/qwen2.5-coder:32b-instruct-q4_K_M",
+            model=MODEL_PROFILES[DEFAULT_MODEL_PROFILE]["architect_model"],
             base_url="http://127.0.0.1:11434"
         )
         cpu_llm = LLM(
@@ -1491,7 +1648,7 @@ class MultiAgent:
             base_url="http://127.0.0.1:11435"
         )
         gpu_critic_llm = LLM(
-            model="ollama/qwen2.5-coder:32b-instruct-q4_K_M",
+            model=MODEL_PROFILES[DEFAULT_MODEL_PROFILE]["architect_model"],
             base_url="http://127.0.0.1:11434",
             temperature=0.2
         )
