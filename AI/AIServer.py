@@ -3,6 +3,7 @@
 from datetime import datetime, time, timedelta, timezone
 from io import BytesIO
 from time import perf_counter
+import json
 import math
 import os
 import re
@@ -29,6 +30,7 @@ if __package__:
         trim_conversation,
         validate_chat_payload,
     )
+    from .tests.smoke_models import ModelSmokeTester
 else:
     from config.agent_config import DEFAULT_MODEL_PROFILE, MODEL_PROFILES
     from conversation_history import ConversationHistory
@@ -39,11 +41,13 @@ else:
         trim_conversation,
         validate_chat_payload,
     )
+    from tests.smoke_models import ModelSmokeTester
 
-ALLOWED_MODES = {"chat", "generate", "benchmark"}
+ALLOWED_MODES = {"chat", "generate", "benchmark", "smoke-test"}
 MENU_WORKFLOW_MODES = {
     "menu-generate-script": "generate",
     "menu-benchmark-models": "benchmark",
+    "menu-smoke-test-models": "smoke-test",
     "menu-view-history": "view-history",
     "menu-clear-history": "clear-history",
     "menu-view-memory": "view-memory",
@@ -191,6 +195,12 @@ class AIServer:
                                         html.Button(
                                             "Benchmark Models",
                                             id="menu-benchmark-models",
+                                            n_clicks=0,
+                                            type="button",
+                                        ),
+                                        html.Button(
+                                            "Smoke Test Models",
+                                            id="menu-smoke-test-models",
                                             n_clicks=0,
                                             type="button",
                                         ),
@@ -804,12 +814,13 @@ class AIServer:
                     "",
                 )
                 result_mode = workflow_mode
-                if result_mode not in {"generate", "benchmark"}:
+                if result_mode not in {"generate", "benchmark", "smoke-test"}:
                     result_mode = {
                         "Run script generation.": "generate",
                         "Run model benchmark.": "benchmark",
+                        "Run model smoke tests.": "smoke-test",
                     }.get(latest_user_message)
-                if result_mode in {"generate", "benchmark"}:
+                if result_mode in {"generate", "benchmark", "smoke-test"}:
                     latest_answer = next(
                         (
                             item["content"]
@@ -819,11 +830,11 @@ class AIServer:
                         ),
                         "",
                     )
-                    title = (
-                        "Generated script"
-                        if result_mode == "generate"
-                        else "Benchmark results"
-                    )
+                    title = {
+                        "generate": "Generated script",
+                        "benchmark": "Benchmark results",
+                        "smoke-test": "Model smoke test results",
+                    }[result_mode]
                     return (
                         {"display": "flex"},
                         self._render_workflow_result(
@@ -906,6 +917,7 @@ class AIServer:
             Input("startup-ready-check", "n_intervals"),
             Input("menu-generate-script", "n_clicks"),
             Input("menu-benchmark-models", "n_clicks"),
+            Input("menu-smoke-test-models", "n_clicks"),
             Input("menu-view-history", "n_clicks"),
             Input("menu-clear-history", "n_clicks"),
             Input("menu-view-memory", "n_clicks"),
@@ -926,6 +938,7 @@ class AIServer:
                 _startup_intervals,
                 _generate_clicks,
                 _benchmark_clicks,
+                _smoke_test_clicks,
                 _view_history_clicks,
                 _clear_history_clicks,
                 _view_memory_clicks,
@@ -948,7 +961,7 @@ class AIServer:
                 triggered_id = "send-button"
             elif triggered_id in MENU_WORKFLOW_MODES:
                 mode = MENU_WORKFLOW_MODES[triggered_id]
-                if mode in {"generate", "benchmark"}:
+                if mode in {"generate", "benchmark", "smoke-test"}:
                     menu_workflow_mode = mode
                     triggered_id = "send-button"
                     prompt = ""
@@ -1146,9 +1159,11 @@ class AIServer:
                 context_message_count = 0
                 request_context_messages = 0
                 request_context_chars = 0
-            user_message = prompt or (
-                "Run script generation." if mode == "generate" else "Run model benchmark."
-            )
+            user_message = prompt or {
+                "generate": "Run script generation.",
+                "benchmark": "Run model benchmark.",
+                "smoke-test": "Run model smoke tests.",
+            }.get(mode, "Run workflow.")
             workflow_succeeded = False
             if not self._request_lock.acquire(timeout=REQUEST_LOCK_WAIT_SECONDS):
                 self.logger.warning(
@@ -1174,6 +1189,8 @@ class AIServer:
                         factual_results=factual_results,
                         source_finding_callback=self._record_source_findings,
                     )
+                elif mode == "smoke-test":
+                    answer = self._run_model_smoke_tests()
                 else:
                     active_profile = getattr(
                         getattr(self.workflow, "agent", None),
@@ -1352,6 +1369,57 @@ class AIServer:
             self._response_figure(conversation),
             status,
         )
+
+    @staticmethod
+    def _resolve_smoke_test_models():
+        """Extract unique Ollama model names configured in MODEL_PROFILES."""
+        models = []
+        for cfg in MODEL_PROFILES.values():
+            if isinstance(cfg, dict):
+                for key in ("model", "coder_model", "architect_model", "research_model"):
+                    candidate = cfg.get(key)
+                    if isinstance(candidate, str) and candidate.strip():
+                        clean_name = candidate.removeprefix("ollama/")
+                        if clean_name not in models:
+                            models.append(clean_name)
+        return models or list(ModelSmokeTester.DEFAULT_MODELS)
+
+    def _run_model_smoke_tests(self):
+        """Execute warmup-separated smoke tests across configured models and format Markdown."""
+        target_models = self._resolve_smoke_test_models()
+        tester = ModelSmokeTester()
+        summaries = tester.run_suite(models=target_models)
+
+        lines = [
+            "### Local Ollama Model Smoke Test Summary",
+            "",
+            "| Model | Digest | Status | Score | Scored Time (s) |",
+            "| :--- | :--- | :--- | :--- | ---: |",
+        ]
+        for summary in summaries:
+            status_label = "PASS" if summary["all_passed"] else "FAIL"
+            lines.append(
+                f"| `{summary['model']}` | `{summary['digest']}` | "
+                f"**{status_label}** | {summary['passed']}/{summary['total']} | "
+                f"{summary['scored_seconds']:.3f} |"
+            )
+
+        lines.extend(["", "### Fixture Breakdown", ""])
+        for summary in summaries:
+            lines.append(f"#### `{summary['model']}`")
+            for item in summary["results"]:
+                badge = (
+                    "WARMUP"
+                    if not item["scored"]
+                    else ("OK" if item["passed"] else "FAIL")
+                )
+                detail = item["error"] if item["error"] else item["output_preview"]
+                lines.append(
+                    f"- **{item['fixture']}** (`{badge}`, {item['seconds']:.3f}s): `{detail}`"
+                )
+            lines.append("")
+
+        return "\n".join(lines).strip()
 
     @staticmethod
     def _research_feedback_outcome(prompt):
@@ -2075,6 +2143,11 @@ class AIServer:
                                                     "Benchmark Models starts the benchmark and "
                                                     "displays results in a dialog."
                                                 ),
+                                                html.Li(
+                                                    "Smoke Test Models runs warmup-separated "
+                                                    "functional and latency checks across local "
+                                                    "Ollama models and displays results in a dialog."
+                                                ),
                                             ]
                                         ),
                                     ]
@@ -2201,6 +2274,39 @@ class AIServer:
             session["conversation_id"] = conversation_id
         session.permanent = True
         return conversation_id
+
+    def get_sleep_settings(self):
+        """
+        Get the current sleep schedule settings.
+        
+        Returns:
+            dict: A dictionary containing the sleep schedule time and maximum cycle minutes
+        """
+        return {
+            "sleep_schedule_time": self.sleep_schedule_time,
+            "sleep_max_cycle_minutes": self.sleep_max_cycle_minutes
+        }
+
+    def update_sleep_settings(self, sleep_schedule_time=None, sleep_max_cycle_minutes=None):
+        """
+        Update the sleep schedule settings.
+        
+        Args:
+            sleep_schedule_time (str, optional): New sleep schedule time in HH:MM format
+            sleep_max_cycle_minutes (int, optional): New maximum cycle minutes
+            
+        Returns:
+            dict: A dictionary containing the updated sleep schedule time and maximum cycle minutes
+        """
+        if sleep_schedule_time is not None:
+            self.sleep_schedule_time = self._validated_sleep_time(sleep_schedule_time)
+            self.history.set_config("sleep_schedule_time", self.sleep_schedule_time)
+            
+        if sleep_max_cycle_minutes is not None:
+            self.sleep_max_cycle_minutes = self._validated_sleep_cycle_minutes(str(sleep_max_cycle_minutes))
+            self.history.set_config("sleep_max_cycle_minutes", str(self.sleep_max_cycle_minutes))
+            
+        return self.get_sleep_settings()
 
     def run(self, host="127.0.0.1", port=8050):
         """Start the Flask development server hosting the Dash application."""

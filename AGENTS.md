@@ -26,3 +26,18 @@
   1. For any question, summary, or audit of files over **400 lines**, call `search_project_rag` from the `workstation-ai` MCP server first with targeted class, method, or concept keywords (`top_k=5`).
   2. Do NOT use `search_project_rag` alone to generate full-file replacements; if code edits are required on a large file, use `search_project_rag` or `search_files` to identify the exact target lines first, then read/edit only that specific function or class.
 - **When to Use `read_file` Directly:** Use `read_file` directly only on compact files under **400 lines** (such as `AGENTS.md`, `SKILL.md`, `AI/mcp_workstation_server.py`, or unit test files in `AI/tests/`).
+
+## Context & Tool Efficiency Rules (Prevent Timeouts)
+- **Read Targeted Slices**: Use `read_file_lines` in chunks of **100 lines or fewer** (`start_line` / `end_line`) rather than reading entire files repeatedly.
+- **Keep Terminal Output Concise**: When running tests or diagnostics, use quiet flags and short tracebacks (e.g., `.venv/bin/pytest -q --tb=short`) to avoid flooding the context window.
+- **Incremental Edits**: Modify individual methods or functions rather than rewriting entire large files in a single tool call.
+
+## Session Checkpoint Protocol (Backup & Recovery)
+- Maintain a rolling state file at `.agent_session_state.md` in the project root.
+- **After every completed file edit, review section, or test run**, update `.agent_session_state.md` with:
+  1. **Current Objective**: The active task goal.
+  2. **Completed Work**: Exact file paths, line ranges, and functions already reviewed or modified.
+  3. **Findings & Decisions**: Confirmed issues, fixes applied, and verified false positives to skip.
+  4. **Next Action**: The exact file path, line number, or command to execute next.
+- Keep `.agent_session_state.md` concise (**under 80 lines**) by overwriting outdated progress rather than appending raw logs.
+

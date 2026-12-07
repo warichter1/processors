@@ -7,22 +7,24 @@ This directory contains the core AI agent implementation for code generation and
 The AI system implements a sophisticated multi-agent architecture using CrewAI that orchestrates AI agents for code generation and research tasks. The system includes:
 
 1. **Research Agent**: Gathers external information using web search (DuckDuckGo integration)
-2. **Architecture Agent**: Analyzes existing code structure and patterns  
+2. **Architecture Agent**: Analyzes existing code structure and patterns
 3. **Coder Agent**: Generates new Python code based on requirements
 
 ## Key Features
 
 - **Flexible Model Configuration**: Supports different LLM profiles with GPU vs CPU model selection
-- **Caching System**: SQLite-based caching to avoid redundant work
+- **Caching System**: SQLite-based caching (`multiAgent-cache.sqlite3`) and SHA-256 digest-keyed JSONL batch journaling to avoid redundant work
+- **Proxy-Safe Local Ollama Client**: Dependency-free REST client with loopback proxy bypass and model SHA-256 digest verification
+- **Evidence-Grounded Code Review**: Strict JSON-schema action extraction that validates verbatim source snippets to eliminate false-positive findings
 - **Web Search Integration**: DuckDuckGo for external research when enabled
-- **Benchmarking**: Model comparison capabilities
+- **Benchmarking**: Warmup-separated smoke testing and model comparison capabilities
 - **Error Handling**: Comprehensive error handling with logging throughout
 
 ## Usage
 
 ### Command Line
 ```bash
-python AI/multiAgent.py
+.venv/bin/python AI/multiAgent.py
 ```
 
 ### Programmatic Usage
@@ -32,11 +34,58 @@ from AI.multiAgent import WorkflowRunner
 result = WorkflowRunner(no_cache=True, offline=True).run()
 ```
 
+### Local Ollama Utilities (`llm_local`, `batch_prompts`, `extract_actions`)
+
+#### 1. Verify Local Ollama Connectivity & Model Digest (`AI/llm_local.py`)
+```bash
+.venv/bin/python AI/llm_local.py
+```
+```python
+from AI.llm_local import LocalOllamaClient
+
+client = LocalOllamaClient()
+digest = client.get_model_digest("qwen3-coder-devoxx:latest")
+reply = client.generate(prompt="Summarize module structure.", model="qwen3-coder-devoxx:latest")
+```
+
+#### 2. Resumable Digest-Keyed Batch Prompts (`AI/batch_prompts.py`)
+```bash
+.venv/bin/python AI/batch_prompts.py
+```
+```python
+from AI.batch_prompts import BatchPromptRunner
+
+runner = BatchPromptRunner(model="qwen3-coder-devoxx:latest", prompt_version="v1")
+results = runner.run_batch(
+    tasks=[
+        {"task_id": "audit_init", "prompt": "Review __init__ parameter initialization."},
+        {"task_id": "audit_io", "prompt": "Check file handling for unclosed resources."},
+    ]
+)
+```
+Completed steps are persisted to `.agent_batch_journal.jsonl` and automatically skipped on subsequent runs unless the prompt, options, or Ollama model SHA-256 digest changes.
+
+#### 3. Evidence-Verified Code Review Extraction (`AI/extract_actions.py`)
+```bash
+.venv/bin/python AI/extract_actions.py
+```
+```python
+from AI.extract_actions import EvidenceActionExtractor
+
+extractor = EvidenceActionExtractor(model="qwen3-coder-devoxx:latest")
+review = extractor.extract_from_file_lines(
+    file_path="AI/multiAgent.py",
+    start_line=380,
+    end_line=480,
+)
+# Only findings whose verbatim 'evidence' snippet exists in the slice are kept in review["accepted"]
+```
+
 ## Web Interface
 
 Start the Flask-hosted Dash and Plotly interface with:
 ```bash
-python AI/AIServer.py
+.venv/bin/python AI/AIServer.py
 ```
 
 Open `http://127.0.0.1:8050` for the web chat interface.
@@ -45,11 +94,11 @@ Open `http://127.0.0.1:8050` for the web chat interface.
 
 The system caches successfully validated generated scripts in `AI/logs/multiAgent-cache.sqlite3`. The cache key includes:
 - Workflow prompts
-- Input directory listing  
+- Input directory listing
 - Model names
 - SHA-256 hashes of research and architect Modelfiles
 
-Unchanged workflows reuse cached outputs and skip LLM calls, but still run the generated script's smoke test.
+Unchanged workflows reuse cached outputs and skip LLM calls, but still run the generated script's smoke test. For standalone batch workflows, `BatchPromptRunner` maintains a separate `.agent_batch_journal.jsonl` checkpoint keyed by prompt, options, and active model digest.
 
 ## Web Search
 
@@ -57,14 +106,37 @@ The Research agent can search public web pages through DuckDuckGo when current e
 
 ## Testing
 
-Unit tests are located in `AI/tests/` directory. Run all tests with:
+Unit tests and model smoke benchmarks are located in the `AI/tests/` directory.
+
+### Run Unit Tests
 ```bash
-python -m pytest AI/tests/
+.venv/bin/python -m pytest AI/tests/
+```
+
+### Run Model Smoke Tests & Latency Benchmarks (`AI/tests/smoke_models.py`)
+Runs an unscored warmup pass followed by deterministic `arithmetic`, `json_schema`, `context_grounding`, and `python_syntax` checks across configured local Ollama models:
+```bash
+# Benchmark default profiles (14B, 27B, 30B)
+.venv/bin/python AI/tests/smoke_models.py
+
+# Or test a single specific model after rebuilding a Modelfile
+.venv/bin/python AI/tests/smoke_models.py qwen3-coder-devoxx:latest
+```
+
+Programmatic usage (e.g., wiring into `AIServer.py`):
+```python
+from AI.tests.smoke_models import ModelSmokeTester
+
+summaries = ModelSmokeTester().run_suite(models=["qwen3-coder-devoxx:latest"])
 ```
 
 ## Directory Structure
 
 - `AI/multiAgent.py` - Core multi-agent implementation
 - `AI/AIServer.py` - Web server interface
+- `AI/llm_local.py` - Dependency-free local Ollama REST client with proxy bypass and SHA-256 digest checks
+- `AI/batch_prompts.py` - Digest-keyed resumable batch prompt runner backed by a JSONL journal
+- `AI/extract_actions.py` - JSON-schema code review extractor with verbatim source evidence verification
+- `AI/tests/smoke_models.py` - Warmup-separated functional and latency smoke tests for local Ollama models
 - `AI/tests/` - Unit tests for the AI modules
 - `AI/logs/` - Log files and cache storage
