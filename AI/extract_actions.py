@@ -5,7 +5,10 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from llm_local import LocalOllamaClient
+if __package__:
+    from .llm_local import LocalOllamaClient
+else:
+    from llm_local import LocalOllamaClient
 
 
 class EvidenceActionExtractor:

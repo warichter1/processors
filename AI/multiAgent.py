@@ -64,6 +64,7 @@ from langchain_chroma import Chroma
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_ollama import OllamaEmbeddings
 if __package__:
+    from .extract_actions import EvidenceActionExtractor
     from .logging_config import get_queued_logger
     from .long_term_memory import LongTermPersonaMemory
     from .request_validation import validate_chat_payload
@@ -77,6 +78,7 @@ if __package__:
         OLLAMA_GPU_URL,
     )
 else:
+    from extract_actions import EvidenceActionExtractor
     from logging_config import get_queued_logger
     from long_term_memory import LongTermPersonaMemory
     from request_validation import validate_chat_payload
@@ -1549,6 +1551,63 @@ class MultiAgent:
         self.getTime('Crew Construction Complete')
         print('Workstation Initialization Complete.')
 
+    def review_file_slice(
+        self,
+        file_path: str,
+        start_line: int = 1,
+        end_line: int = 100,
+        custom_instructions: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Run schema-enforced code review and filter out unverified findings."""
+        active_model = str(self.architect_model).removeprefix("ollama/")
+        extractor = EvidenceActionExtractor(model=active_model)
+        review = extractor.extract_from_file_lines(
+            file_path=file_path,
+            start_line=start_line,
+            end_line=end_line,
+            custom_instructions=custom_instructions,
+        )
+        self._log_profile(
+            "evidence_code_review",
+            file_path=file_path,
+            line_range=review["line_range"],
+            model=active_model,
+            accepted_count=len(review["accepted"]),
+            rejected_count=len(review["rejected"]),
+        )
+        return review
+
+    @staticmethod
+    def format_verified_review(review: Dict[str, Any]) -> str:
+        """Render verified review actions as concise Markdown."""
+        accepted = review.get("accepted", [])
+        rejected_count = len(review.get("rejected", []))
+        start_line, end_line = review.get("line_range", [1, 1])
+        header = (
+            f"### Verified Code Review: `{review.get('file', 'unknown')}` "
+            f"(lines {start_line}–{end_line})"
+        )
+        if not accepted:
+            note = (
+                f" ({rejected_count} unverified false-positive candidate(s) filtered.)"
+                if rejected_count
+                else ""
+            )
+            return f"{header}\n\nNo verified issues found.{note}"
+
+        lines = [header, ""]
+        for item in accepted:
+            lines.append(
+                f"- **[{item['severity'].upper()}] Line ~{item['line_hint']}**: {item['summary']}"
+            )
+            lines.append(f"  - **Evidence**: `{item['evidence']}`")
+            lines.append(f"  - **Proposed Fix**: {item['proposed_fix']}")
+        if rejected_count:
+            lines.append(
+                f"\n*Filtered {rejected_count} unverified candidate(s) not matching source text.*"
+            )
+        return "\n".join(lines)
+
     def resetAgents(self):
         """Reset agent to clear cache"""
         # Clear any cached data for the agents
@@ -1830,6 +1889,24 @@ class MultiAgentWorkflow:
                 },
             )
             return profile_key
+
+    def review_code(
+        self,
+        file_path: str,
+        start_line: int = 1,
+        end_line: int = 100,
+        custom_instructions: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Execute an evidence-verified code review slice under the workflow request lock."""
+        with self._request_lock:
+            review = self.agent.review_file_slice(
+                file_path=file_path,
+                start_line=start_line,
+                end_line=end_line,
+                custom_instructions=custom_instructions,
+            )
+            review["markdown"] = self.agent.format_verified_review(review)
+            return review
 
     def respond(
         self,
