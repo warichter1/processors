@@ -10,6 +10,7 @@
            OLLAMA_HOST=127.0.0.1:11434 ollama create qwen38-cline27b -f qwen38-cline27b.modelfile
        DevoxxGenie:
            OLLAMA_HOST=127.0.0.1:11434 ollama create qwen38-devoxx27b -f qwen38-devoxx27b.modelfile
+           OLLAMA_HOST=127.0.0.1:11434 ollama create qwen25-coder-devoxx14b -f  qwen2.5-coder-devoxx.modelfile
 
     2. Secondary Instance (Ryzen CPU - Port 11435):
        CUDA_VISIBLE_DEVICES="" OLLAMA_HOST=127.0.0.1:11435 ollama serve

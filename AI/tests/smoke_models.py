@@ -2,6 +2,7 @@
 
 import ast
 import json
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -24,6 +25,7 @@ class SmokeFixture:
     prompt: str
     validator: Callable[[str], bool]
     response_format: Optional[Dict[str, Any]] = None
+    system: Optional[str] = None
     scored: bool = True
 
 
@@ -54,9 +56,11 @@ class ModelSmokeTester:
         self,
         client: Optional[LocalOllamaClient] = None,
         options: Optional[Dict[str, Any]] = None,
+        verbose: bool = False,
     ) -> None:
         self.client: LocalOllamaClient = client or LocalOllamaClient()
         self.options: Dict[str, Any] = options or dict(self.DEFAULT_OPTIONS)
+        self.verbose: bool = verbose
         self.fixtures: List[SmokeFixture] = self._build_default_fixtures()
 
     @classmethod
@@ -71,8 +75,8 @@ class ModelSmokeTester:
             ),
             SmokeFixture(
                 name="arithmetic",
-                prompt="Compute (17 * 6) - 14. Reply with the integer only.",
-                validator=lambda raw: "88" in raw.strip(),
+                prompt="Compute 47 + 38. Reply with the integer only.",
+                validator=lambda raw: bool(re.search(r"(?<!\d)85(?!\d)", raw.strip())),
             ),
             SmokeFixture(
                 name="json_schema",
@@ -94,6 +98,7 @@ class ModelSmokeTester:
                     "Write a single valid Python function `add(a: int, b: int) -> int` "
                     "returning `a + b`. Output raw Python code only with no markdown fences."
                 ),
+                system="Output raw Python code only. Never wrap code in markdown fences.",
                 validator=cls._validate_python_ast,
             ),
         ]
@@ -111,14 +116,9 @@ class ModelSmokeTester:
 
     @staticmethod
     def _validate_python_ast(raw_output: str) -> bool:
-        """Verify generated Python code parses cleanly via ast.parse without fences."""
+        """Verify generated Python code has no markdown fences and parses via ast.parse."""
         cleaned = raw_output.strip()
-        if cleaned.startswith("```"):
-            lines = [
-                line for line in cleaned.splitlines() if not line.strip().startswith("```")
-            ]
-            cleaned = "\n".join(lines).strip()
-        if not cleaned:
+        if not cleaned or "```" in cleaned:
             return False
         tree = ast.parse(cleaned)
         return any(isinstance(node, ast.FunctionDef) for node in tree.body)
@@ -126,12 +126,19 @@ class ModelSmokeTester:
     def evaluate_model(self, model_name: str) -> Dict[str, Any]:
         """Run all fixtures against a single model and return structured metrics."""
         digest = self.client.get_model_digest(model_name)
+        if self.verbose:
+            print(
+                f"\n>>> Testing model: {model_name} (digest: {digest[:16]})",
+                flush=True,
+            )
         fixture_results: List[Dict[str, Any]] = []
         scored_total: int = 0
         scored_passed: int = 0
         scored_elapsed: float = 0.0
 
         for fixture in self.fixtures:
+            if self.verbose:
+                print(f"    Running fixture: {fixture.name}...", end=" ", flush=True)
             start_time = time.perf_counter()
             error_msg: Optional[str] = None
             raw_response: str = ""
@@ -141,6 +148,7 @@ class ModelSmokeTester:
                 raw_response = self.client.generate(
                     prompt=fixture.prompt,
                     model=model_name,
+                    system=fixture.system,
                     response_format=fixture.response_format,
                     options=self.options,
                 )
@@ -150,6 +158,9 @@ class ModelSmokeTester:
                 passed = False
 
             elapsed = round(time.perf_counter() - start_time, 3)
+            if self.verbose:
+                state = "WARMUP" if not fixture.scored else ("OK" if passed else "FAIL")
+                print(f"[{state}] ({elapsed:.3f}s)", flush=True)
 
             if fixture.scored:
                 scored_total += 1
@@ -187,7 +198,7 @@ class ModelSmokeTester:
 def main() -> None:
     """Execute the smoke-test suite from the CLI and print a summary table."""
     requested_models = sys.argv[1:] if len(sys.argv) > 1 else None
-    tester = ModelSmokeTester()
+    tester = ModelSmokeTester(verbose=True)
     summaries = tester.run_suite(models=requested_models)
 
     for summary in summaries:

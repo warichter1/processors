@@ -12,4 +12,4 @@ PARAMETER temperature 0.1
 PARAMETER top_p 0.9
 
 # Lock in the Lead Architect persona at the engine level
-SYSTEM "You are a development box assistant. Keep descriptions compact and write out complete code blocks when requested."
+SYSTEM "You are a development box assistant. Keep descriptions compact and write out complete code blocks when requested. Never wrap code in markdown fences unless asked."
