@@ -17,28 +17,34 @@ The AI system implements a sophisticated multi-agent architecture using CrewAI t
 - **Proxy-Safe Local Ollama Client**: Dependency-free REST client with loopback proxy bypass and model SHA-256 digest verification
 - **Evidence-Grounded Code Review**: Strict JSON-schema action extraction that validates verbatim source snippets to eliminate false-positive findings
 - **Web Search Integration**: DuckDuckGo for external research when enabled
-- **Benchmarking**: Warmup-separated smoke testing and model comparison capabilities
+- **Benchmarking & Smoke Testing**: Warmup-separated functional smoke tests and model latency comparison capabilities
 - **Error Handling**: Comprehensive error handling with logging throughout
 
 ## Usage
 
 ### Command Line
 ```bash
-.venv/bin/python AI/multiAgent.py
+python AI/multiAgent.py
 ```
 
 ### Programmatic Usage
 ```python
-from AI.multiAgent import WorkflowRunner
+from AI.multiAgent import MultiAgentWorkflow, WorkflowRunner
 
+# Run full generation workflow
 result = WorkflowRunner(no_cache=True, offline=True).run()
+
+# Run an offline, evidence-verified code review on a file slice
+workflow = MultiAgentWorkflow(debug=False)
+review = workflow.review_code("AI/multiAgent.py", start_line=380, end_line=480)
+print(review["markdown"])
 ```
 
 ### Local Ollama Utilities (`llm_local`, `batch_prompts`, `extract_actions`)
 
 #### 1. Verify Local Ollama Connectivity & Model Digest (`AI/llm_local.py`)
 ```bash
-.venv/bin/python AI/llm_local.py
+python AI/llm_local.py
 ```
 ```python
 from AI.llm_local import LocalOllamaClient
@@ -50,7 +56,7 @@ reply = client.generate(prompt="Summarize module structure.", model="qwen3-coder
 
 #### 2. Resumable Digest-Keyed Batch Prompts (`AI/batch_prompts.py`)
 ```bash
-.venv/bin/python AI/batch_prompts.py
+python AI/batch_prompts.py
 ```
 ```python
 from AI.batch_prompts import BatchPromptRunner
@@ -67,7 +73,7 @@ Completed steps are persisted to `.agent_batch_journal.jsonl` and automatically 
 
 #### 3. Evidence-Verified Code Review Extraction (`AI/extract_actions.py`)
 ```bash
-.venv/bin/python AI/extract_actions.py
+python AI/extract_actions.py
 ```
 ```python
 from AI.extract_actions import EvidenceActionExtractor
@@ -85,10 +91,20 @@ review = extractor.extract_from_file_lines(
 
 Start the Flask-hosted Dash and Plotly interface with:
 ```bash
-.venv/bin/python AI/AIServer.py
+python AI/AIServer.py
 ```
 
 Open `http://127.0.0.1:8050` for the web chat interface.
+
+### Web UI Options Menu Features
+
+- **Options ➔ Generate Script**: Runs the multi-agent script-generation workflow and displays the generated code in a modal dialog.
+- **Options ➔ Benchmark Models**: Runs multi-repetition throughput and generation benchmarks across candidate models and displays metrics in a modal dialog.
+- **Options ➔ Smoke Test Models**: Executes warmup-separated deterministic checks (`arithmetic`, `json_schema`, `context_grounding`, and `python_syntax`) across all configured local Ollama profiles, displaying model digests, pass/fail scores, and warm latencies in a modal summary table.
+- **Options ➔ Review Code Slice**: Opens a dedicated local code-review dialog box isolated from web search and chat history:
+  1. Enter a repository-relative target file and optional line range (up to 250 lines, e.g. `AI/multiAgent.py:380-480`) in **Target file and line range**.
+  2. Optionally add specific audit instructions in **Optional review focus**.
+  3. Click **Run Local Code Review** to run an offline, schema-enforced review (`EvidenceActionExtractor`) that verifies every finding's verbatim `evidence` snippet against the source file and renders the report inside the modal results box.
 
 ## Cache System
 
@@ -102,7 +118,7 @@ Unchanged workflows reuse cached outputs and skip LLM calls, but still run the g
 
 ## Web Search
 
-The Research agent can search public web pages through DuckDuckGo when current external best practices are relevant. Chat requests that explicitly ask for research or concern changing facts are searched before the response is generated.
+The Research agent can search public web pages through DuckDuckGo when current external best practices are relevant. Chat requests that explicitly ask for research or concern changing facts are searched before the response is generated. Local code slice reviews (`Options ➔ Review Code Slice`) never trigger web searches.
 
 ## Testing
 
@@ -110,20 +126,20 @@ Unit tests and model smoke benchmarks are located in the `AI/tests/` directory.
 
 ### Run Unit Tests
 ```bash
-.venv/bin/python -m pytest AI/tests/
+python -m pytest AI/tests/
 ```
 
 ### Run Model Smoke Tests & Latency Benchmarks (`AI/tests/smoke_models.py`)
 Runs an unscored warmup pass followed by deterministic `arithmetic`, `json_schema`, `context_grounding`, and `python_syntax` checks across configured local Ollama models:
 ```bash
 # Benchmark default profiles (14B, 27B, 30B)
-.venv/bin/python AI/tests/smoke_models.py
+python AI/tests/smoke_models.py
 
 # Or test a single specific model after rebuilding a Modelfile
-.venv/bin/python AI/tests/smoke_models.py qwen3-coder-devoxx:latest
+python AI/tests/smoke_models.py qwen3-coder-devoxx:latest
 ```
 
-Programmatic usage (e.g., wiring into `AIServer.py`):
+Programmatic usage:
 ```python
 from AI.tests.smoke_models import ModelSmokeTester
 
@@ -132,7 +148,7 @@ summaries = ModelSmokeTester().run_suite(models=["qwen3-coder-devoxx:latest"])
 
 ## Directory Structure
 
-- `AI/multiAgent.py` - Core multi-agent implementation
+- `AI/multiAgent.py` - Core multi-agent implementation and evidence-verified review runner
 - `AI/AIServer.py` - Web server interface
 - `AI/llm_local.py` - Dependency-free local Ollama REST client with proxy bypass and SHA-256 digest checks
 - `AI/batch_prompts.py` - Digest-keyed resumable batch prompt runner backed by a JSONL journal
