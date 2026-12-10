@@ -43,7 +43,7 @@ else:
     )
     from tests.smoke_models import ModelSmokeTester
 
-ALLOWED_MODES = {"chat", "generate", "benchmark", "smoke-test"}
+ALLOWED_MODES = {"chat", "generate", "benchmark", "smoke-test", "review-code"}
 MENU_WORKFLOW_MODES = {
     "menu-generate-script": "generate",
     "menu-benchmark-models": "benchmark",
@@ -204,6 +204,12 @@ class AIServer:
                                             n_clicks=0,
                                             type="button",
                                         ),
+                                        html.Button(
+                                            "Review Code Slice",
+                                            id="menu-review-code",
+                                            n_clicks=0,
+                                            type="button",
+                                        ),
                                     ],
                                 ),
                                 self._menu_group(
@@ -350,6 +356,71 @@ class AIServer:
                                         className="dialog-section sleep-schedule-settings",
                                         style={"display": "none"},
                                     ),
+                                    html.Div(
+                                        [
+                                            html.H2("Local Evidence-Verified Code Review"),
+                                            html.P(
+                                                "Run an offline, schema-enforced code review on a local "
+                                                "repository file slice (up to 250 lines). No web search is performed."
+                                            ),
+                                            html.Label("Target file and line range", htmlFor="code-review-input"),
+                                            dcc.Input(
+                                                id="code-review-input",
+                                                type="text",
+                                                placeholder="AI/multiAgent.py:380-480",
+                                                style={"width": "100%"},
+                                            ),
+                                            html.Label("Optional review focus", htmlFor="code-review-instructions"),
+                                            dcc.Input(
+                                                id="code-review-instructions",
+                                                type="text",
+                                                placeholder="Check error handling and attribute initialization",
+                                                style={"width": "100%"},
+                                            ),
+                                            html.Button(
+                                                "Run Local Code Review",
+                                                id="code-review-submit",
+                                                n_clicks=0,
+                                                type="button",
+                                            ),
+                                            dcc.Loading(
+                                                html.Div(
+                                                    [
+                                                        html.Div(
+                                                            id="code-review-status",
+                                                            role="status",
+                                                            style={"fontWeight": "600", "marginBottom": "0.5rem"},
+                                                        ),
+                                                        dcc.Markdown(
+                                                            id="code-review-output",
+                                                            children="*Review output will appear here after clicking Run Local Code Review.*",
+                                                            className="workflow-result",
+                                                            dangerously_allow_html=False,
+                                                        ),
+                                                    ],
+                                                    id="code-review-results-box",
+                                                    style={
+                                                        "marginTop": "0.75rem",
+                                                        "padding": "0.75rem",
+                                                        "minHeight": "180px",
+                                                        "maxHeight": "45vh",
+                                                        "overflowY": "auto",
+                                                        "border": "1px solid #cbd5e1",
+                                                        "borderRadius": "6px",
+                                                        "backgroundColor": "#f8fafc",
+                                                    },
+                                                ),
+                                                custom_spinner=self._loading_indicator(
+                                                    "Review in process... Analyzing code slice locally."
+                                                ),
+                                                delay_show=0,
+                                                delay_hide=150,
+                                            ),
+                                        ],
+                                        id="code-review-dialog-section",
+                                        className="dialog-section code-review-settings",
+                                        style={"display": "none"},
+                                    ),
                                 ],
                                 className="modal-content",
                                 role="dialog",
@@ -363,7 +434,7 @@ class AIServer:
                         ),
                         dcc.Interval(
                             id="sleep-state-check",
-                            interval=250,
+                            interval=1000,
                             n_intervals=0,
                             disabled=True,
                         ),
@@ -721,11 +792,13 @@ class AIServer:
             Output("help-modal-content", "children"),
             Output("sleep-schedule-settings", "style"),
             Output("sleep-schedule-status", "children"),
+            Output("code-review-dialog-section", "style"),
             Input("menu-help", "n_clicks"),
             Input("menu-about", "n_clicks"),
             Input("menu-help-close", "n_clicks"),
             Input("menu-view-memory", "n_clicks"),
             Input("menu-sleep-schedule", "n_clicks"),
+            Input("menu-review-code", "n_clicks"),
             Input("menu-sleep-settings-save", "n_clicks"),
             Input("request-status", "children"),
             State("workflow-mode", "data"),
@@ -739,6 +812,7 @@ class AIServer:
                 _close_clicks,
                 _memory_clicks,
                 _sleep_schedule_clicks,
+                _review_code_menu_clicks,
                 _sleep_schedule_save_clicks,
                 request_status,
                 workflow_mode,
@@ -746,9 +820,11 @@ class AIServer:
                 max_cycle_minutes,
         ):
             if ctx.triggered_id == "menu-help-close":
-                return {"display": "none"}, no_update, {"display": "none"}, no_update
+                return {"display": "none"}, no_update, {"display": "none"}, no_update, {"display": "none"}
+            if ctx.triggered_id == "menu-review-code":
+                return {"display": "flex"}, None, {"display": "none"}, no_update, {"display": "grid"}
             if ctx.triggered_id == "menu-sleep-schedule":
-                return {"display": "flex"}, None, {"display": "grid"}, ""
+                return {"display": "flex"}, None, {"display": "grid"}, "", {"display": "none"}
             if ctx.triggered_id == "menu-sleep-settings-save":
                 try:
                     schedule_time = self._validated_sleep_time(schedule_time)
@@ -761,6 +837,7 @@ class AIServer:
                         no_update,
                         {"display": "grid"},
                         str(error),
+                        {"display": "none"},
                     )
                 self.history.set_config("sleep_schedule_time", schedule_time)
                 self.history.set_config(
@@ -776,6 +853,7 @@ class AIServer:
                     {"display": "grid"},
                     f"Saved: daily at {schedule_time}; maximum cycle "
                     f"{max_cycle_minutes} minutes.",
+                    {"display": "none"},
                 )
             if ctx.triggered_id == "menu-about":
                 return (
@@ -820,7 +898,7 @@ class AIServer:
                         "Run model benchmark.": "benchmark",
                         "Run model smoke tests.": "smoke-test",
                     }.get(latest_user_message)
-                if result_mode in {"generate", "benchmark", "smoke-test"}:
+                if result_mode in {"generate", "benchmark", "smoke-test", "review-code"}:
                     latest_answer = next(
                         (
                             item["content"]
@@ -834,6 +912,7 @@ class AIServer:
                         "generate": "Generated script",
                         "benchmark": "Benchmark results",
                         "smoke-test": "Model smoke test results",
+                        "review-code": "Verified code review",
                     }[result_mode]
                     return (
                         {"display": "flex"},
@@ -843,6 +922,7 @@ class AIServer:
                         ),
                         {"display": "none"},
                         no_update,
+                        {"display": "none"},
                     )
             if ctx.triggered_id == "menu-help":
                 return (
@@ -850,8 +930,55 @@ class AIServer:
                     self._render_help_dialog(),
                     {"display": "none"},
                     no_update,
+                    {"display": "none"},
                 )
-            return (no_update,) * 4
+            return (no_update,) * 5
+
+        @self.dash_app.callback(
+            Output("code-review-output", "children"),
+            Output("code-review-status", "children"),
+            Input("code-review-submit", "n_clicks"),
+            State("code-review-input", "value"),
+            State("code-review-instructions", "value"),
+            prevent_initial_call=True,
+            running=[
+                (Output("code-review-submit", "disabled"), True, False),
+                (Output("code-review-input", "disabled"), True, False),
+            ],
+        )
+        def run_local_code_review(n_clicks, target_spec, instructions):
+            if not isinstance(n_clicks, int) or n_clicks < 1:
+                return no_update, no_update
+            try:
+                clean_spec, _ = validate_chat_payload(target_spec or "", [])
+                clean_notes, _ = validate_chat_payload(instructions or "", [])
+                if not clean_spec:
+                    return no_update, "Enter a target file path (e.g. AI/multiAgent.py:380-480)."
+                combined = f"{clean_spec} {clean_notes}".strip()
+                file_path, start_line, end_line, parsed_notes = self._parse_review_spec(combined)
+            except ValueError as exc:
+                return no_update, f"Validation error: {exc}"
+
+            if self._is_sleeping():
+                return no_update, "The agent is sleeping. Choose Wake before running a code review."
+            if not self._request_lock.acquire(timeout=REQUEST_LOCK_WAIT_SECONDS):
+                return no_update, "Another request is currently in process. Please wait for it to finish."
+
+            started_at = perf_counter()
+            try:
+                review = self.workflow.review_code(
+                    file_path=file_path,
+                    start_line=start_line,
+                    end_line=end_line,
+                    custom_instructions=parsed_notes,
+                )
+                duration = round(perf_counter() - started_at, 2)
+                return review["markdown"], f"Verified local review completed in {duration:.2f}s (no web search)."
+            except Exception as exc:
+                self.logger.exception("Local code review failed")
+                return no_update, f"Code review failed: {exc}"
+            finally:
+                self._request_lock.release()
 
         @self.dash_app.callback(
             Output("sleep-state-check", "disabled", allow_duplicate=True),
@@ -911,6 +1038,7 @@ class AIServer:
             Output("conversation-view", "children"),
             Output("workflow-mode", "data"),
             Output("prompt-input", "value", allow_duplicate=True),
+            Output("prompt-input", "placeholder"),
             Output("response-chart", "figure"),
             Output("request-status", "children"),
             Input("send-button", "n_clicks"),
@@ -969,26 +1097,14 @@ class AIServer:
                     triggered_id = "workflow-mode"
             if triggered_id == "workflow-mode" and mode == "nap":
                 started = self._start_sleep("manual nap")
-                return (
-                    no_update,
-                    "chat",
-                    no_update,
-                    no_update,
-                    no_update
+                return (no_update, "chat", no_update, no_update, no_update, no_update
                     if started
-                    else "The agent is already sleeping.",
-                )
+                    else "The agent is already sleeping.")
             if triggered_id == "workflow-mode" and mode == "wake":
                 woke = self._wake_sleep()
-                return (
-                    no_update,
-                    "chat",
-                    no_update,
-                    no_update,
-                    no_update
+                return (no_update, "chat", no_update, no_update, no_update, no_update
                     if woke
-                    else "There is no nap in progress.",
-                )
+                    else "There is no nap in progress.")
             if triggered_id == "send-button" and self._is_sleeping():
                 return self._safe_callback_result(
                     self.history.get_messages(session_id),
@@ -996,46 +1112,39 @@ class AIServer:
                 )
             if triggered_id == "workflow-mode" and mode == "clear-history":
                 self.history.clear(session_id)
-                return (
-                    self._render_conversation([]),
-                    "chat",
-                    no_update,
-                    self._response_figure([]),
-                    "Saved conversation history cleared.",
-                )
+                return (self._render_conversation([]), "chat", no_update, "Write a message...", self._response_figure([]), "Saved conversation history cleared.")
             if triggered_id == "workflow-mode" and mode == "view-history":
                 saved_history = self.history.get_messages(session_id)
-                return (
-                    self._render_conversation(trim_conversation(saved_history)),
-                    "chat",
-                    no_update,
-                    self._response_figure(trim_conversation(saved_history)),
-                    f"Loaded {len(saved_history)} saved messages.",
-                )
+                return (self._render_conversation(trim_conversation(saved_history)), "chat", no_update, "Write a message...", self._response_figure(trim_conversation(saved_history)), f"Loaded {len(saved_history)} saved messages.")
             if triggered_id == "workflow-mode" and mode == "view-memory":
                 memories = self.history.get_research_memory()
-                return (
-                    no_update,
-                    "chat",
-                    no_update,
-                    no_update,
-                    f"Loaded {len(memories)} ranked research memories.",
-                )
+                return (no_update, "chat", no_update, no_update, no_update, f"Loaded {len(memories)} ranked research memories.")
             if triggered_id == "workflow-mode":
                 if mode in ALLOWED_MODES:
+                    if mode == "review-code":
+                        return (
+                            no_update,
+                            mode,
+                            "",
+                            "Enter file path and optional lines (e.g. AI/multiAgent.py:380-480) and click Send...",
+                            no_update,
+                            "Review Code Slice active: enter a repository file path and line range below, then click Send.",
+                        )
                     mode_label = {
                         "chat": "Chat",
                         "generate": "Script generation",
                         "benchmark": "Model benchmarking",
-                    }[mode]
+                        "smoke-test": "Model smoke testing",
+                    }.get(mode, mode)
                     return (
                         no_update,
                         mode,
                         no_update,
+                        "Write a message...",
                         no_update,
                         f"{mode_label} selected. Enter instructions and click Send.",
                     )
-                return (no_update,) * 5
+                return (no_update,) * 6
             if triggered_id == "startup-ready-check":
                 saved_history = self.history.get_messages(session_id)
                 status = (
@@ -1047,11 +1156,12 @@ class AIServer:
                     self._render_conversation(trim_conversation(saved_history)),
                     no_update,
                     no_update,
+                    "Write a message...",
                     self._response_figure(trim_conversation(saved_history)),
                     status,
                 )
             if triggered_id != "send-button":
-                return (no_update,) * 5
+                return (no_update,) * 6
 
             try:
                 prompt, _ = validate_chat_payload(prompt, [])
@@ -1316,13 +1426,7 @@ class AIServer:
                     "may have contributed."
                 )
             active_conversation = trim_conversation(conversation)
-            return (
-                self._render_conversation(active_conversation),
-                no_update,
-                "",
-                self._response_figure(active_conversation),
-                status,
-            )
+            return (self._render_conversation(active_conversation), no_update, "", "Write a message...", self._response_figure(active_conversation), status)
 
     @staticmethod
     def _validate_workflow_inputs(
@@ -1364,6 +1468,7 @@ class AIServer:
     def _safe_callback_result(self, conversation, status):
         return (
             self._render_conversation(conversation),
+            no_update,
             no_update,
             no_update,
             self._response_figure(conversation),
@@ -1420,6 +1525,48 @@ class AIServer:
             lines.append("")
 
         return "\n".join(lines).strip()
+
+    def _parse_review_spec(self, prompt):
+        """Parse 'path[:start-end] [optional instructions]' safely inside repo root."""
+        tokens = prompt.strip().split(maxsplit=1)
+        target_spec = tokens[0]
+        custom_instructions = tokens[1].strip() if len(tokens) > 1 else None
+
+        match = re.fullmatch(r"([^:]+?)(?::(\d+)(?:-(\d+))?)?", target_spec)
+        if not match:
+            raise ValueError("Use format: path/to/file.py or path/to/file.py:start-end")
+
+        raw_path, start_str, end_str = match.groups()
+        repo_root = os.path.abspath(os.path.dirname(self.workflow.agent.TARGET_DIR))
+        candidate_path = os.path.abspath(os.path.join(repo_root, raw_path))
+        if os.path.commonpath([repo_root, candidate_path]) != repo_root:
+            raise ValueError("Target file must reside inside the repository directory.")
+        if not os.path.isfile(candidate_path):
+            raise ValueError(f"Target file not found: {raw_path}")
+
+        start_line = int(start_str) if start_str else 1
+        end_line = int(end_str) if end_str else start_line + 99
+        if start_line < 1 or end_line < start_line:
+            raise ValueError("Invalid line range.")
+        if (end_line - start_line) > 250:
+            raise ValueError("Limit review slices to 250 lines or fewer per run.")
+
+        return candidate_path, start_line, end_line, custom_instructions
+
+    def _run_code_review(self, prompt):
+        """Run evidence-verified code review on a repository file slice."""
+        try:
+            file_path, start_line, end_line, instructions = self._parse_review_spec(prompt)
+        except ValueError as exc:
+            return f"Invalid code review specification: {exc}"
+
+        review = self.workflow.review_code(
+            file_path=file_path,
+            start_line=start_line,
+            end_line=end_line,
+            custom_instructions=instructions,
+        )
+        return review["markdown"]
 
     @staticmethod
     def _research_feedback_outcome(prompt):
@@ -1518,11 +1665,15 @@ class AIServer:
         workflow_busy = self._request_lock.locked()
         active = sleep_pending or sleeping or workflow_busy
         disabled = sleep_pending or sleeping or workflow_busy
-        notice = (
-            html.P(sleep_status, className="sleep-notice")
-            if sleep_pending or sleeping
-            else None
-        )
+        if sleep_pending or sleeping:
+            notice = html.P(sleep_status, className="sleep-notice")
+        elif workflow_busy:
+            notice = html.P(
+                "Request in process... Please wait while the agent completes the task.",
+                className="sleep-notice",
+            )
+        else:
+            notice = None
         return disabled, disabled, notice, not active
 
     def _start_sleep(self, reason):
@@ -2147,6 +2298,10 @@ class AIServer:
                                                     "Smoke Test Models runs warmup-separated "
                                                     "functional and latency checks across local "
                                                     "Ollama models and displays results in a dialog."
+                                                ),
+                                                html.Li(
+                                                    "Review Code Slice runs an evidence-verified "
+                                                    "code review on a file slice (e.g. AI/multiAgent.py:380-480)."
                                                 ),
                                             ]
                                         ),
