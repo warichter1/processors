@@ -2,6 +2,62 @@
     box-sizing: border-box;
 }
 
+/* === Cobalt & Cyan AI Theme Overrides (Append to AI/assets/style.css) === */
+:root {
+    --navy-deep: #07133b;
+    --cobalt-primary: #1438a6;
+    --royal-blue: #2563eb;
+    --cyan-glow: #38bdf8;
+    --cyan-accent: #0284c7;
+    --border-ice: #bfdbfe;
+}
+
+body {
+    background: radial-gradient(circle at top right, #dbeafe 0%, #eef4ff 55%, #e2e8f0 100%);
+}
+
+.page-header {
+    padding: 24px 28px 18px;
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    border-radius: 14px;
+    color: #ffffff;
+    background-color: var(--navy-deep);
+    background-image:
+        linear-gradient(95deg, rgba(7, 19, 59, 0.92) 0%, rgba(20, 56, 166, 0.78) 52%, rgba(10, 25, 78, 0.45) 100%),
+        url("/assets/croppedAI.jpg");
+    background-size: cover;
+    background-position: right center;
+    box-shadow: 0 10px 28px rgba(10, 25, 78, 0.14), 0 0 18px rgba(56, 189, 248, 0.25);
+}
+
+.page-header h1 { color: #ffffff; text-shadow: 0 2px 10px rgba(7, 19, 59, 0.7); }
+.page-header > p { color: #e0f2fe; }
+
+.top-menu {
+    margin-bottom: 0;
+    border-color: rgba(125, 211, 252, 0.35);
+    background: rgba(15, 23, 42, 0.55);
+    backdrop-filter: blur(6px);
+}
+
+.menu-group summary { color: #ffffff; }
+.menu-group[open] summary, .menu-group summary:hover {
+    background: var(--royal-blue);
+    box-shadow: 0 0 12px rgba(56, 189, 248, 0.4);
+}
+
+.menu-dropdown { border-color: var(--border-ice); }
+.menu-dropdown button:hover { background: #eff6ff; color: var(--cobalt-primary); }
+.modal-content { border: 1px solid var(--cyan-glow); }
+.modal-content h2 { color: var(--navy-deep); border-bottom: 2px solid var(--border-ice); }
+.chat-panel, .chart-panel, .workflow-settings, .prompt-input { border-color: var(--border-ice); }
+.message.user { border-left: 4px solid var(--royal-blue); background: #eff6ff; }
+.message.assistant { border-left: 4px solid var(--cyan-accent); }
+.message-content th, .wide-result-table th, .memory-markdown th { background: var(--navy-deep); color: #ffffff; }
+.message-content pre { background: #0b1736; color: #e0f2fe; border: 1px solid rgba(56, 189, 248, 0.35); }
+button { background: linear-gradient(135deg, var(--cobalt-primary) 0%, var(--royal-blue) 100%); }
+button:hover { background: linear-gradient(135deg, #1e3a8a 0%, #1d4ed8 100%); }
+
 body {
     margin: 0;
     background: #f3f4f6;
@@ -427,3 +483,93 @@ button:disabled {
         top: auto;
     }
 }
+
+/* === AIBlock Metallic Menu Bar & Brand Icons === */
+.top-menu {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 14px 0 0;
+    padding: 6px 14px;
+    border: 1px solid #93c5fd;
+    border-radius: 10px;
+    background: linear-gradient(
+        135deg,
+        #dbeafe 0%,
+        #93c5fd 35%,
+        #4f83cc 75%,
+        #2b559c 100%
+    );
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.75),
+        0 6px 18px rgba(7, 19, 59, 0.25);
+}
+
+.menu-brand-icon {
+    display: block;
+    object-fit: contain;
+    pointer-events: none;
+    filter: drop-shadow(0 2px 6px rgba(7, 19, 59, 0.45));
+}
+
+.menu-brand-left {
+    height: 46px;
+    width: auto;
+    margin-right: 6px;
+}
+
+.menu-brand-right {
+    height: 52px;
+    width: auto;
+    margin-left: auto;
+    padding-left: 8px;
+}
+
+.menu-group summary {
+    padding: 7px 13px;
+    border: 1px solid rgba(255, 255, 255, 0.65);
+    border-radius: 7px;
+    color: #0b193d;
+    font-weight: 700;
+    background: linear-gradient(
+        180deg,
+        rgba(241, 247, 255, 0.92) 0%,
+        rgba(186, 214, 247, 0.88) 100%
+    );
+    box-shadow: 0 1px 3px rgba(7, 19, 59, 0.2);
+    text-shadow: none;
+}
+
+.menu-group[open] summary,
+.menu-group summary:hover {
+    color: #ffffff;
+    border-color: #38bdf8;
+    background: linear-gradient(180deg, #2563eb 0%, #1438a6 100%);
+    box-shadow: 0 0 12px rgba(56, 189, 248, 0.55);
+}
+
+.menu-dropdown {
+    border: 1px solid #93c5fd;
+    background: linear-gradient(
+        180deg,
+        #f0f7ff 0%,
+        #dbeafe 55%,
+        #bfdbfe 100%
+    );
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.85),
+        0 12px 26px rgba(7, 19, 59, 0.28);
+}
+
+.menu-dropdown button {
+    color: #0b193d;
+    font-weight: 600;
+    background: transparent;
+}
+
+.menu-dropdown button:hover {
+    color: #ffffff;
+    background: linear-gradient(90deg, #2563eb 0%, #3b82f6 100%);
+}
+
