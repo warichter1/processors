@@ -573,3 +573,48 @@ button:disabled {
     background: linear-gradient(90deg, #2563eb 0%, #3b82f6 100%);
 }
 
+/* === Outer Header Right-Side AI Bot Placement === */
+.page-header {
+    position: relative;
+    padding-right: 175px;
+    min-height: 148px;
+}
+
+.header-bot-right {
+    position: absolute;
+    right: 18px;
+    top: 50%;
+    transform: translateY(-50%);
+    height: 168px;
+    width: auto;
+    object-fit: contain;
+    pointer-events: none;
+    filter: drop-shadow(0 4px 14px rgba(7, 19, 59, 0.55));
+}
+
+@media (max-width: 900px) {
+    .page-header {
+        padding-right: 28px;
+    }
+    .header-bot-right {
+        display: none;
+    }
+}
+
+/* Force visible dark text and clean background inside Code Review modal inputs */
+#code-review-input,
+#code-review-instructions,
+.code-review-settings textarea,
+.code-review-settings input {
+    color: #0f172a !important;
+    background-color: #ffffff !important;
+    caret-color: #0f172a;
+}
+
+#code-review-input::placeholder,
+#code-review-instructions::placeholder {
+    color: #64748b !important;
+    opacity: 1;
+}
+
+

@@ -153,10 +153,20 @@ class AIServer:
             [
                 html.Header(
                     [
+                        html.Img(
+                            src="/assets/tsp-AIBot.png",
+                            alt="AI Assistant",
+                            className="header-bot-right",
+                        ),
                         html.H1("Multi-Agent Assistant"),
                         html.P("Ask a question by typing or using speech input."),
                         html.Nav(
                             [
+                                html.Img(
+                                    src="/assets/tsp-AIblock.png",
+                                    alt="AI Cube",
+                                    className="menu-brand-icon menu-brand-left",
+                                ),
                                 self._menu_group(
                                     "File",
                                     [
@@ -363,12 +373,18 @@ class AIServer:
                                                 "Run an offline, schema-enforced code review on a local "
                                                 "repository file slice (up to 250 lines). No web search is performed."
                                             ),
-                                            html.Label("Target file and line range", htmlFor="code-review-input"),
-                                            dcc.Input(
+                                            html.Label(
+                                                "Target file path (e.g. AI/multiAgent.py:380-480) OR paste Python code directly",
+                                                htmlFor="code-review-input",
+                                            ),
+                                            dcc.Textarea(
                                                 id="code-review-input",
-                                                type="text",
-                                                placeholder="AI/multiAgent.py:380-480",
-                                                style={"width": "100%"},
+                                                spellCheck="false",
+                                                placeholder="AI/multiAgent.py:380-480  —or paste a Python code snippet here...",
+                                                rows=6,
+                                                readOnly=False,
+                                                className="prompt-input",
+                                                style={"width": "100%", "fontFamily": "Consolas, monospace"},
                                             ),
                                             html.Label("Optional review focus", htmlFor="code-review-instructions"),
                                             dcc.Input(
@@ -1554,9 +1570,25 @@ class AIServer:
         return candidate_path, start_line, end_line, custom_instructions
 
     def _run_code_review(self, prompt):
-        """Run evidence-verified code review on a repository file slice."""
+        """Run evidence-verified code review on a file slice or pasted Python snippet."""
+        stripped = prompt.strip()
+        is_multiline_or_code = "\n" in stripped or any(
+            stripped.startswith(kw) for kw in ("def ", "class ", "import ", "from ", "if ", "for ", "while ", "try:", "@")
+        )
+        if is_multiline_or_code:
+            if __package__:
+                from .extract_actions import EvidenceActionExtractor
+            else:
+                from extract_actions import EvidenceActionExtractor
+            active_model = str(self.workflow.agent.architect_model).removeprefix("ollama/")
+            extractor = EvidenceActionExtractor(model=active_model)
+            res = extractor.extract_from_text(stripped, context_label="pasted_snippet.py")
+            res["file"] = "pasted_snippet.py"
+            res["line_range"] = [1, len(stripped.splitlines())]
+            return self.workflow.agent.format_verified_review(res)
+
         try:
-            file_path, start_line, end_line, instructions = self._parse_review_spec(prompt)
+            file_path, start_line, end_line, instructions = self._parse_review_spec(stripped)
         except ValueError as exc:
             return f"Invalid code review specification: {exc}"
 

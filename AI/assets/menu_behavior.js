@@ -24,7 +24,10 @@
         document.addEventListener(eventName, function (event) {
             if (
                 event.key !== "Escape"
-                && event.target.closest(".menu-dropdown .Select")
+                && (
+                    event.target.closest(".menu-dropdown .Select")
+                    || event.target.closest(".modal-overlay")
+                )
             ) {
                 return;
             }
