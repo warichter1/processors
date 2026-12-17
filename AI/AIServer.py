@@ -24,7 +24,7 @@ if __package__:
     from .config.agent_config import DEFAULT_MODEL_PROFILE, MODEL_PROFILES
     from .conversation_history import ConversationHistory
     from .logging_config import get_queued_logger
-    from .multiAgent import MultiAgentWorkflow, WorkflowRunner
+    from .multiAgent import MultiAgentWorkflow, RequestCancelledError, WorkflowRunner
     from .request_validation import (
         MAX_CONVERSATION_CHARS,
         trim_conversation,
@@ -35,7 +35,7 @@ else:
     from config.agent_config import DEFAULT_MODEL_PROFILE, MODEL_PROFILES
     from conversation_history import ConversationHistory
     from logging_config import get_queued_logger
-    from multiAgent import MultiAgentWorkflow, WorkflowRunner
+    from multiAgent import MultiAgentWorkflow, RequestCancelledError, WorkflowRunner
     from request_validation import (
         MAX_CONVERSATION_CHARS,
         trim_conversation,
@@ -555,12 +555,14 @@ class AIServer:
                                             n_clicks=0,
                                             type="button",
                                         ),
+                                        html.Button("Cancel", id="cancel-button", n_clicks=0, type="button", disabled=True),
                                     ],
                                     className="button-row",
                                 ),
                                 html.Div(id="speech-status", role="status"),
                                 dcc.Download(id="response-download"),
                                 html.Div(id="download-status", role="status"),
+                                html.Div(id="cancel-alert", role="alert"),
                                 dcc.Loading(
                                     html.Div(id="request-status", role="status"),
                                     custom_spinner=self._loading_indicator(
@@ -724,12 +726,35 @@ class AIServer:
         @self.dash_app.callback(
             Output("send-button", "disabled"),
             Output("speech-button", "disabled"),
+            Output("cancel-button", "disabled"),
             Output("sleep-notice", "children"),
             Output("sleep-state-check", "disabled"),
             Input("sleep-state-check", "n_intervals"),
         )
         def update_sleep_status(_interval_count):
             return self._sleep_ui_state()
+
+
+        @self.dash_app.callback(
+            Output("cancel-alert", "children"),
+            Output("cancel-button", "disabled", allow_duplicate=True),
+            Input("cancel-button", "n_clicks"),
+            Input("send-button", "n_clicks"),
+            prevent_initial_call=True,
+        )
+        def handle_cancel_button(cancel_clicks, _send_clicks):
+            if ctx.triggered_id == "send-button":
+                return None, no_update
+            if not isinstance(cancel_clicks, int) or cancel_clicks < 1:
+                return no_update, no_update
+            if self.workflow.cancel_active_request() or self._request_lock.locked():
+                alert = html.Div(
+                    "Cancel successful: active request stopped.",
+                    style={"marginTop": "6px", "padding": "6px 10px", "borderRadius": "6px",
+                           "backgroundColor": "#ecfdf5", "border": "1px solid #10b981", "color": "#065f46"},
+                )
+                return alert, True
+            return no_update, True
 
         width_values = list(range(1200, 2401, 200))
 
@@ -1088,6 +1113,7 @@ class AIServer:
             prevent_initial_call=True,
             running=[
                 (Output("prompt-input", "readOnly"), True, False),
+                (Output("cancel-button", "disabled"), False, True),
             ],
         )
         def send_message(
@@ -1355,6 +1381,10 @@ class AIServer:
                 )
                 answer = validated_response[0]["content"]
                 workflow_succeeded = True
+            except RequestCancelledError:
+                duration = round(perf_counter() - started_at, 3)
+                m_name = str(getattr(self.workflow.agent, 'architect_model', DEFAULT_MODEL_PROFILE)).removeprefix('ollama/')
+                return self._safe_callback_result(saved_history, f'Request cancelled after {duration:.2f}s (Model: {m_name}).')
             except Exception as exc:
                 duration = round(perf_counter() - started_at, 3)
                 self.logger.exception(
@@ -1384,7 +1414,8 @@ class AIServer:
                         "conversation_and_prompt_chars": request_context_chars,
                     },
                 )
-                status = f"Response received in {duration:.2f} seconds."
+                m_name = str(getattr(self.workflow.agent, "architect_model", DEFAULT_MODEL_PROFILE)).removeprefix("ollama/")
+                status = f"Response received in {duration:.2f} seconds (Model: {m_name})."
             finally:
                 self._request_lock.release()
 
@@ -1725,7 +1756,7 @@ class AIServer:
             )
         else:
             notice = None
-        return disabled, disabled, notice, not active
+        return disabled, disabled, not workflow_busy, notice, not active
 
     def _start_sleep(self, reason):
         with self._sleep_state_lock:
