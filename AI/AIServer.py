@@ -91,12 +91,23 @@ class AIServer:
             web_search=web_search,
         )
         log_directory = os.path.join(self.workflow.agent.TARGET_DIR, "logs")
+        self.debug = bool(debug)
         self.logger = get_queued_logger(
             "AIServer",
             log_directory,
             "webserver.log",
             "%(asctime)s %(levelname)s %(message)s",
         )
+        if self.debug:
+            import logging as _py_logging
+            self.logger.setLevel(_py_logging.DEBUG)
+            self.workflow.logger.setLevel(_py_logging.DEBUG)
+            if not any(isinstance(h, _py_logging.StreamHandler) for h in self.logger.handlers):
+                _stream = _py_logging.StreamHandler()
+                _stream.setLevel(_py_logging.DEBUG)
+                _stream.setFormatter(_py_logging.Formatter("%(asctime)s [%(name)s] %(levelname)s: %(message)s"))
+                self.logger.addHandler(_stream)
+                self.workflow.logger.addHandler(_stream)
         self.workflow.logger = self.logger
         self.history = ConversationHistory(
             os.path.join(log_directory, "conversation-history.sqlite3")
@@ -450,7 +461,7 @@ class AIServer:
                         ),
                         dcc.Interval(
                             id="sleep-state-check",
-                            interval=1000,
+                            interval=3000,
                             n_intervals=0,
                             disabled=True,
                         ),
@@ -877,6 +888,7 @@ class AIServer:
                     self._render_about_dialog(),
                     {"display": "none"},
                     no_update,
+                    {"display": "none"},
                 )
             if ctx.triggered_id == "menu-view-memory":
                 self.history.integrate_conversation_memories()
@@ -887,6 +899,7 @@ class AIServer:
                     self._render_research_memory(memories),
                     {"display": "none"},
                     no_update,
+                    {"display": "none"},
                 )
             if (
                     ctx.triggered_id == "request-status"
@@ -1314,6 +1327,8 @@ class AIServer:
                         research_memories=research_memories,
                         factual_results=factual_results,
                         source_finding_callback=self._record_source_findings,
+                        use_cache="no-cache" not in (options or []),
+                        clear_cache="clear-cache" in (options or []),
                     )
                 elif mode == "smoke-test":
                     answer = self._run_model_smoke_tests()
@@ -1340,14 +1355,18 @@ class AIServer:
                 )
                 answer = validated_response[0]["content"]
                 workflow_succeeded = True
-            except Exception:
+            except Exception as exc:
                 duration = round(perf_counter() - started_at, 3)
                 self.logger.exception(
-                    "Workflow request failed",
+                    "Workflow request failed after %.2fs (%s: %s)",
+                    duration,
+                    type(exc).__name__,
+                    exc,
                     extra={"request_id": request_id, "mode": mode},
                 )
-                answer = "The assistant could not complete this request."
-                status = "The assistant could not complete this request."
+                detail = f" [{type(exc).__name__}: {exc}]" if self.debug else ""
+                answer = f"The assistant could not complete this request.{detail}"
+                status = f"Failed in {duration:.2f}s{detail}"
             else:
                 duration = round(perf_counter() - started_at, 3)
                 self.logger.info(
@@ -2502,4 +2521,10 @@ class AIServer:
 
 
 if __name__ == "__main__":
-    AIServer().run()
+    import argparse
+    parser = argparse.ArgumentParser(description="Multi-Agent Assistant Web Server")
+    parser.add_argument("-D", "--debug", action="store_true", help="Enable verbose debug logging to console and logs")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8050, help="Bind port (default: 8050)")
+    cli_args = parser.parse_args()
+    AIServer(debug=cli_args.debug).run(host=cli_args.host, port=cli_args.port)

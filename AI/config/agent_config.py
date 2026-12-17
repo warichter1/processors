@@ -20,7 +20,9 @@ DEFAULT_MODEL_PROFILE = "v3"
 MODEL_PROFILES: dict[str, dict[str, str]] = {
     "v2.5": {
         "label": "v2.5 — Qwen 2.5 Coder 14B (100% GPU)",
-        "architect_model": "ollama/qwen2.5-coder:14b-instruct-q4_K_M",
+        "architect_model": "ollama/qwen25-coder-devoxx14b",
+        # "architect_model": "ollama/qwen25-chat14b",
+        # "architect_model": "ollama/qwen2.5-coder:14b-instruct-q4_K_M",
         "research_model": "ollama/academic-worker",
     },
     "v3": {
